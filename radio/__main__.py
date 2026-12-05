@@ -12,13 +12,15 @@ import logging
 import os
 import shutil
 import time
+from datetime import datetime
 
 from aiohttp import web
 
 from .config import Config
 from .navidrome import Navidrome
 from .playout import Planner
-from .sources import Sources
+from .sources import Sources, feed_url
+from .sports import Sports
 from .streamer import Broadcaster
 from .tts import TTS
 from .web import build_app
@@ -38,8 +40,10 @@ async def run() -> None:
     tts = TTS()
     planner = Planner(cfg, nav, sources, tts, data_dir)
     broadcaster = Broadcaster(planner, cfg)
+    sports = Sports(cfg, planner, lambda: bool(broadcaster.listeners))
+    planner.writer.sports = sports
 
-    app = build_app(cfg, planner, broadcaster, tts)
+    app = build_app(cfg, planner, broadcaster, tts, sports)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     port = int(os.environ.get("RADIO_PORT", "8000"))
@@ -58,6 +62,7 @@ async def run() -> None:
     except Exception as e:
         log.error("Navidrome not reachable yet: %s", e)
 
+    asyncio.create_task(sports.run())
     while True:
         try:
             if cfg.reload_if_changed():
@@ -106,9 +111,21 @@ async def check() -> None:
             print(f"weather {w['city']}: {w['current']['temperature_2m']} degrees, code {w['current']['weather_code']}")
         except Exception as e:
             print(f"weather {city}: ERROR {e}")
-    for cat, feeds in cfg["feeds"].items():
-        for f in feeds:
-            url = f["url"] if isinstance(f, dict) else f
+    if (cfg.data.get("sports") or {}).get("teams"):
+        sp = Sports(cfg, Planner(cfg, nav, sources, None, "/tmp/radio-check"), lambda: False)
+        await sp.discover()
+        leagues = sorted({lg for t in sp._teams() for lg in t.get("leagues", [])})
+        for lg in leagues:
+            print(f"sports league {lg}: {'NOT AVAILABLE' if lg in sp._bad_leagues else 'OK'}")
+        for m in sorted(sp.matches.values(), key=lambda m: m["start"]):
+            print(f"  match: {m['home']['name']} v {m['away']['name']}, {m['competition']}, "
+                  f"{datetime.fromtimestamp(m['start'], cfg.tz):%a %d %b %H:%M}, {m['detail']}")
+        if not sp.matches:
+            print("  no matches for your teams between yesterday and tomorrow")
+        await sp.close()
+    for cat, meta in cfg["feeds"].items():
+        for f in meta["feeds"]:
+            url = feed_url(f)
             items = await sources._feed(url)
             status = f"{len(items)} items, e.g. '{items[0]['title']}'" if items else "NO ITEMS (check the URL)"
             print(f"feed [{cat}] {url}: {status}")

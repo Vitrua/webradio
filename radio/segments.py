@@ -117,6 +117,36 @@ DEFAULT_PHRASES: dict[str, list[str]] = {
         "Here's what's new in technology.",
         "Time for the tech headlines.",
     ],
+    "news_intro_local": [
+        "Now, local news from {topic}.",
+        "What's happening in {topic}? Here's the latest.",
+        "Let's head to {topic} for the local news.",
+        "News from around {topic}.",
+    ],
+    "news_intro_country": [
+        "Now, an overview of the news from {topic}.",
+        "Let's see what's making headlines in {topic}.",
+        "Here's what's happening in {topic}.",
+        "A quick look at {topic}.",
+    ],
+    "news_intro_italian_sport": [
+        "Time for Italian sport.",
+        "Now, the sports news from Italy.",
+        "Here's the latest from Italian football and beyond.",
+        "Forza! It's Italian sports news time.",
+    ],
+    "news_intro_hololive": [
+        "And now, the latest from hololive.",
+        "Time for some hololive news. Konnichiwa, everyone!",
+        "What are the hololive talents up to? Let's find out.",
+        "Your hololive update.",
+    ],
+    "news_intro_pokemon": [
+        "Gotta catch all the news! Here's the latest on Pokemon.",
+        "Trainers, listen up. It's Pokemon news time.",
+        "A wild news update appeared! Pokemon headlines.",
+        "What's new in the world of Pokemon? Let's see.",
+    ],
     "news_next": ["Also,", "Meanwhile,", "In other news,", "Next up,", "", "And,"],
     "news_last": ["And finally,", "Last one,", "One more,", "To wrap up,"],
     "news_outro": [
@@ -126,6 +156,55 @@ DEFAULT_PHRASES: dict[str, list[str]] = {
         "",
     ],
     "news_none": ["No fresh {topic} news right now. Back to the music."],
+    # live football flashes
+    "sport_flash_intro": ["Sports flash!", "A quick football update.", "Football news, right now.", "Breaking into the music for a moment.", "Live football!"],
+    "sport_score_now": ["It's now {score}.", "The score: {score}.", "That makes it {score}."],
+    "sport_kickoff": [
+        "Kick-off! {home} against {away} is under way, in the {competition}.",
+        "And we're off! {home} versus {away} has started.",
+        "The referee blows the whistle: {home} against {away} has begun.",
+    ],
+    "sport_goal_for": [
+        "Goal! Goal for {team}! {player} scores {minute}.",
+        "Yes! {team} score! It's {player}, {minute}.",
+        "Goal for {team}! {player} finds the net {minute}.",
+        "What a moment! {player} scores for {team}, {minute}.",
+    ],
+    "sport_goal_against": [
+        "Bad news: {team} have scored. {player}, {minute}.",
+        "Goal for {team}, unfortunately. {player} scores {minute}.",
+        "{team} score against {opponent}. {player}, {minute}.",
+    ],
+    "sport_goal": ["Goal for {team}! {player} scores {minute}.", "{player} scores for {team}, {minute}."],
+    "sport_own_goal": ["An own goal by {player}, {minute}!", "{player} puts it into his own net, {minute}."],
+    "sport_penalty": ["From the penalty spot.", "A penalty, converted.", "Calmly, from the spot."],
+    "sport_red_card": [
+        "Red card! {player} of {team} is sent off, {minute}.",
+        "{team} are down to ten: red card for {player}, {minute}.",
+        "Off he goes! {player} sees red, {minute}.",
+    ],
+    "sport_penalty_miss": ["Penalty missed! {player} fails to score for {team}, {minute}."],
+    "sport_halftime": [
+        "Half-time between {home} and {away}: {score}.",
+        "That's the break. At half-time, {score}.",
+        "Half-time in the {competition}: {score}.",
+    ],
+    "sport_second_half": ["The second half is under way: {score}.", "We're back for the second half, {score}."],
+    "sport_full_time": ["Full time! {score}", "It's all over: {score}", "The final whistle: {score}"],
+    "sport_after_pens": ["after penalties, {pens}", "on penalties, {pens}"],
+    "sport_win": ["A win for {team}!", "Three points for {team}!", "{team} win it! Great result.", "Victory for {team}!"],
+    "sport_loss": ["A defeat for {team}, unfortunately.", "Not {team}'s day.", "{team} lose this one."],
+    "sport_draw": ["It ends in a draw.", "Honours even.", "Points shared."],
+    "sport_winner": ["{team} take it.", "The win goes to {team}."],
+    "sport_matches_intro": ["Here's today's football for the teams we follow.", "On the pitch today:", "Football today:"],
+    "sport_today": [
+        "{home} host {away} at {time}, in the {competition}.",
+        "Today at {time}, it's {home} against {away}.",
+        "{home} versus {away} kicks off at {time}.",
+    ],
+    "sport_live_now": ["{home} and {away} are playing right now: {score}.", "Live right now: {score}."],
+    "sport_result": ["Earlier today: {score}.", "Today's result: {score}."],
+    "sport_postponed": ["{home} against {away} has been postponed."],
     "back_announce": [
         "That was {title}, by {artist}.",
         "You just heard {artist}, with {title}.",
@@ -147,6 +226,7 @@ class SegmentWriter:
         self.cfg = cfg
         self.sources = sources
         self.state = state
+        self.sports = None  # set by __main__ when live football is configured
 
     def phrases(self) -> Phrases:
         return Phrases(DEFAULT_PHRASES, self.cfg["phrases"], self.state.setdefault("phrase_memory", {}))
@@ -167,6 +247,8 @@ class SegmentWriter:
         ctx = self._ctx(when)
         paragraphs: list[str] = []
         used_keys: list[str] = []
+        self._used = used_keys  # so one segment never reads the same story in two blocks
+        self._used_titles: list[str] = []
         content = 0  # blocks with real content (not just greetings)
         for item in rule["_items"]:
             kind = item["type"]
@@ -191,6 +273,12 @@ class SegmentWriter:
                     paragraphs += paras
                     used_keys += keys
                     content += bool(keys)
+                elif kind == "matches":
+                    if self.sports:
+                        lines = self.sports.today_lines(P, when)
+                        if lines:
+                            paragraphs += [P.pick("sport_matches_intro", **ctx)] + lines
+                            content += 1
                 elif kind == "back_announce":
                     if prev_song:
                         line = P.pick("back_announce", title=prev_song["title"], artist=prev_song["artist"], **ctx)
@@ -263,15 +351,19 @@ class SegmentWriter:
 
     async def _news(self, P: Phrases, item, ctx) -> tuple[list[str], list[str]]:
         feed = item["feed"]
-        topic = item.get("topic") or feed.replace("_", " ")
-        seen = self.state.setdefault("seen_headlines", {})
-        heads = await self.sources.headlines(self.cfg["feeds"][feed], int(item.get("count", 3)), seen,
-                                             float(item.get("max_age_hours", 24)))
+        meta = self.cfg["feeds"][feed]
+        topic = item.get("topic") or meta.get("topic") or feed.replace("_", " ")
+        style = item.get("style") or meta.get("style")
+        seen = {**self.state.setdefault("seen_headlines", {}), **{k: 0 for k in getattr(self, "_used", [])}}
+        heads = await self.sources.headlines(meta["feeds"], int(item.get("count", 3)), seen,
+                                             float(item.get("max_age_hours", meta.get("max_age_hours", 24))),
+                                             avoid=getattr(self, "_used_titles", []))
+        self._used_titles = getattr(self, "_used_titles", []) + [h["title"] for h in heads]
         if not heads:
             if item.get("say_if_empty", False):
                 return [P.pick("news_none", topic=topic, **ctx)], []
             return [], []
-        intro_key = f"news_intro_{feed}" if f"news_intro_{feed}" in P.table else "news_intro"
+        intro_key = next((k for k in (f"news_intro_{feed}", f"news_intro_{style}") if k in P.table), "news_intro")
         out = [P.pick(intro_key, topic=topic, **ctx)]
         for i, h in enumerate(heads):
             text = speech.clean(h["title"])

@@ -35,7 +35,7 @@ def _icy_block(title: str | None) -> bytes:
     return bytes([blocks]) + meta.ljust(blocks * 16, b"\0")
 
 
-def build_app(cfg, planner, broadcaster, tts) -> web.Application:
+def build_app(cfg, planner, broadcaster, tts, sports=None) -> web.Application:
     app = web.Application()
     routes = web.RouteTableDef()
 
@@ -108,6 +108,11 @@ def build_app(cfg, planner, broadcaster, tts) -> web.Application:
             "streaming": bool(broadcaster.task and not broadcaster.task.done()),
             "planner_error": planner.last_error,
             "segments": [s["name"] for s in cfg["segments"]],
+            "matches": [{
+                "home": m["home"]["name"], "away": m["away"]["name"],
+                "home_score": m["home"]["score"], "away_score": m["away"]["score"],
+                "start": m["start"], "state": m["state"], "detail": m["detail"], "competition": m["competition"],
+            } for m in sorted((sports.matches.values() if sports else []), key=lambda m: m["start"])],
         })
 
     @routes.post("/api/replan")

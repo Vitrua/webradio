@@ -161,6 +161,13 @@ class Config:
                 if "source" not in b:
                     raise ValueError(f"programming.{g}: block without 'source'")
             blocks.sort(key=lambda b: b["_from"])
+        feeds = {}
+        for cat, v in (d["feeds"] or {}).items():
+            if isinstance(v, dict) and "feeds" in v:
+                feeds[cat] = dict(v)
+            else:
+                feeds[cat] = {"feeds": v if isinstance(v, list) else [v]}
+        d["feeds"] = feeds
         for i, s in enumerate(d["segments"]):
             s.setdefault("name", f"segment{i + 1}")
             s["_items"] = _normalize_items(s.get("items"))

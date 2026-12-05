@@ -84,33 +84,64 @@ jingles:
 #   station_id     "You're listening to …"
 #   weather        current conditions + today's range (after 17:00: tomorrow's forecast)
 #   sun            sunrise / sunset / daylight (after sunset: tomorrow's sunrise)
+#   matches        today's games of the teams under `sports:` (kick-off times, live scores, results)
 #   news:<feed>    headlines from a feed category below; options: count, summaries, max_age_hours, say_if_empty
 #   text:"…"       your own sentence; {station} {time} {date} {weekday} {part} are filled in
 #   back_announce  "That was X by Y" (+ sometimes "up next")
 # Per segment you can also set: days (a day group, day names or "all"), voice, speed,
-# cities (for weather/sun), when_idle (skip|render, for every_songs segments).
+# chance (0–1, "sometimes"), cities (for weather/sun), when_idle (skip|render, for every_songs segments).
 segments:
-  # weekdays
+  # ── weekdays ──
   - name: Morning show
     days: weekday
     at: ["07:00"]
-    items: [greeting, weather, sun, { news: swiss, count: 3 }, station_id]
+    items: [greeting, weather, sun, matches, { news: lugano, count: 2 }, { news: zurich, count: 2 }, station_id]
+
+  - name: Local news
+    days: weekday
+    at: ["09:30", "15:30"]
+    items: [{ news: lugano, count: 2 }, { news: zurich, count: 2 }, { news: treviso, count: 2 }]
 
   - name: World news
     days: weekday
     at: ["08:00", "12:00", "18:00"]
-    items: [time, { news: world, count: 4 }]
+    items: [time, { news: world, count: 3 }]
 
-  - name: Lunch weather
+  - name: Lunch weather and sport
     days: weekday
     at: ["12:30"]
-    items: [weather]
+    items: [weather, matches, { news: italian_sport, count: 3 }]
+
+  # ── every day ──
+  - name: Country overview          # "sometimes": each time has a 50% chance to air
+    days: all
+    at: ["10:30", "14:30", "20:30"]
+    chance: 0.5
+    items: [{ news: italy, count: 2 }, { news: switzerland, count: 2 }, { news: vietnam, count: 2 }]
+
+  - name: Italian sport
+    days: all
+    at: ["16:00", "22:00"]
+    voice: "am_michael"
+    items: [{ news: italian_sport, count: 4 }, matches]
 
   - name: Anime news
     days: all
     at: ["17:00"]
     voice: "af_bella"
     items: [{ news: anime, count: 4 }]
+
+  - name: Hololive news
+    days: all
+    at: ["17:45"]
+    voice: "af_bella"
+    items: [{ news: hololive, count: 3 }]
+
+  - name: Pokemon news
+    days: all
+    at: ["18:30"]
+    voice: "am_puck"
+    items: [{ news: pokemon, count: 3 }]
 
   - name: Games news
     days: all
@@ -123,39 +154,69 @@ segments:
     at: ["21:30"]
     items: [greeting, weather, sun]
 
-  # weekend
+  # ── weekend ──
   - name: Weekend morning
     days: weekend
     at: ["09:00"]
-    items: [greeting, weather, sun, { news: world, count: 3 }, { news: anime, count: 2 }]
+    items: [greeting, weather, sun, matches, { news: lugano, count: 2 }, { news: treviso, count: 2 }, { news: anime, count: 2 }]
 
   - name: Weekend news
     days: weekend
     at: ["13:00"]
-    items: [time, { news: swiss, count: 2 }, { news: world, count: 3 }]
+    items: [time, { news: world, count: 3 }, { news: italian_sport, count: 3 }]
 
-  # between songs
+  # ── between songs ──
   - name: Back announce
     every_songs: 4
     chance: 0.8                # sometimes stay quiet, for variety
     when_idle: skip            # don't spend CPU on these when nobody is listening
     items: [back_announce]
 
-# News feed categories: any RSS/Atom URLs. Run `python -m radio check` to test them.
-# The category name is used in the intros ("Here are the latest {topic} headlines");
-# world, swiss, anime, games and tech have their own intro lines.
+# ─── News feeds ───────────────────────────────────────────────────────────────
+# A category is a list of feeds, or {topic, style, feeds} where:
+#   topic  how the voice names it ("Here are the latest {topic} headlines")
+#   style  which intro lines to use: local, country (or give the category its own news_intro_<name> phrases)
+# A feed is an RSS/Atom URL, or a Google News search: google:Lugano, or
+# {google: "Treviso", days: 2, lang: it, country: IT} (days = how recent; lang/country = edition).
+# Headlines about the same story from different feeds are only read once.
+# Test them all with:  docker compose exec radio python -m radio check
 feeds:
-  world:
-    - https://feeds.bbci.co.uk/news/world/rss.xml
-  swiss:
-    - https://feeds.thelocal.com/rss/ch
-    - https://lenews.ch/feed/
-  anime:
-    - https://www.animenewsnetwork.com/all/rss.xml?ann-edition=w
-    - https://myanimelist.net/rss/news.xml
-  games:
-    - https://www.gamespot.com/feeds/game-news
-    - https://www.pcgamer.com/rss/
+  lugano:      { topic: Lugano, style: local, feeds: ["google:Lugano", "google:Ticino"] }
+  zurich:      { topic: Zurich, style: local, feeds: ["google:Zurich"] }
+  treviso:     { topic: Treviso, style: local, feeds: [{ google: "Treviso", days: 3 }] }
+  italy:       { topic: Italy, style: country, feeds: ["google:Italy"] }
+  switzerland: { topic: Switzerland, style: country, feeds: ["google:Switzerland", "https://feeds.thelocal.com/rss/ch"] }
+  vietnam:     { topic: Vietnam, style: country, feeds: ["google:Vietnam"] }
+  world:       ["https://feeds.bbci.co.uk/news/world/rss.xml"]
+  italian_sport:
+    topic: Italian sport
+    feeds: ["https://football-italia.net/feed/", "google:Serie A", { google: "Italy sport", days: 1 }]
+  anime:       ["https://www.animenewsnetwork.com/all/rss.xml?ann-edition=w", "https://myanimelist.net/rss/news.xml"]
+  hololive:    { topic: hololive, feeds: [{ google: "hololive", days: 3 }] }
+  pokemon:     { topic: Pokemon, feeds: [{ google: "Pokémon", days: 2 }] }
+  games:       ["https://www.gamespot.com/feeds/game-news", "https://www.pcgamer.com/rss/"]
+
+# ─── Live football ────────────────────────────────────────────────────────────
+# While one of these teams plays, the music fades out for a few seconds on kick-off, goals,
+# red cards, half-time and full time, then the song fades back in where it stopped.
+# Data: ESPN's public scoreboards (free, no key, usually ~1 minute behind TV).
+sports:
+  enabled: true
+  voice: "am_michael"
+  sting: ""                    # e.g. /config/jingles/sports.mp3 before each flash
+  events: [kickoff, goal, red_card, halftime, full_time]   # also available: second_half, penalty_miss
+  when_idle: skip              # nobody listening -> nothing is rendered
+  poll_seconds: 30             # only while a followed match is on
+  teams:
+    - name: AC Milan           # name as ESPN spells it
+      say: Milan               # how the voice says it
+      leagues: [ita.1, ita.coppa_italia, ita.super_cup, uefa.champions, uefa.europa, uefa.europa.conf, club.friendly]
+    - name: Italy
+      leagues: [fifa.friendly, fifa.world, fifa.worldq.uefa, uefa.nations, uefa.euro, uefa.euroq]
+    - name: Switzerland
+      leagues: [fifa.friendly, fifa.world, fifa.worldq.uefa, uefa.nations, uefa.euro, uefa.euroq]
+    - name: Vietnam
+      leagues: [fifa.friendly, fifa.world, fifa.worldq.afc, aff.championship, afc.asian.cup, afc.cupq]
 
 # Add or replace any phrase pool (see radio/segments.py for all keys and the defaults).
 phrases:

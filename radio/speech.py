@@ -100,7 +100,7 @@ def clean(text: str) -> str:
          .replace("’", "'").replace("‘", "'").replace("“", "\"").replace("”", "\""))
     t = re.sub(r"[\[\]{}#*_~^]", "", t)
     t = "".join(ch for ch in t if ch.isprintable() and ord(ch) < 0x2600)  # drop emoji
-    t = _SPACE.sub(" ", t).strip()
+    t = _SPACE.sub(" ", t).strip().rstrip(":;,").strip()
     if t and t[-1] not in ".!?":
         t += "."
     return t

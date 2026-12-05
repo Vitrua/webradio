@@ -1,6 +1,13 @@
 # webradio
 
-A personal, self-hosted internet radio for **radio.vitrua.top**. It plays music from **Navidrome**, and a natural-sounding voice (Kokoro TTS, free and running locally) reads the weather, sunrise and sunset times, the news (world, Swiss, anime, games and any RSS feed you add) and back-announcements between songs.
+A personal, self-hosted internet radio for **radio.vitrua.top**. It plays music from **Navidrome**, and a natural-sounding voice (Kokoro TTS, free and running locally) reads:
+
+- the weather, sunrise and sunset times;
+- local news (Lugano, Zurich, Treviso) and overviews of Italy, Switzerland and Vietnam;
+- world, Italian sport, anime, hololive, Pokémon and games news, plus any RSS feed or Google News search you add;
+- back-announcements between songs.
+
+It also follows **AC Milan, Italy, Switzerland and Vietnam** live: on kick-off, goals, red cards, half-time and full time, the music fades out, the voice gives the news, and the song fades back in where it stopped.
 
 It works like ErsatzTV does for TV. The schedule always runs on the wall clock, so the 12:00 news is at 12:00 whether or not anyone is listening. Audio is only decoded and encoded while somebody is connected. When nobody is listening, the station costs a few seconds of CPU per scheduled segment and nothing else.
 
@@ -28,8 +35,9 @@ It works like ErsatzTV does for TV. The schedule always runs on the wall clock, 
 - **Spoken segments** at clock times or every N songs, built from blocks: `greeting`, `time`, `station_id`, `weather`, `sun`, `news:<feed>`, `text:"…"`, `back_announce`.
 - **Lots of variety:** every line is drawn at random from a phrase pool and never repeats twice in a row. You can override any pool in the config. Each segment can use its own voice (anime news in one voice, games news in another).
 - **Clean transitions:** at a segment's time the song fades out and the voice starts, and the next song waits for it (`segment_timing: fade`). With `after_song`, the segment waits for the song to end instead. You can add an optional sting before segments and a music bed under the voice.
+- **Live football flashes** from ESPN's public scoreboards (free, no key, usually about a minute behind TV). Between matches it costs one small request per league every 30 minutes. While one of your teams plays, it makes one request every 30 s. The `matches` block adds today's games and results to any scheduled segment.
 - **Weather and sun data** from Open-Meteo (free, no key). Cities are configurable (Lugano and Zurich by default). After 17:00 it gives tomorrow's forecast, and after sunset tomorrow's sunrise.
-- **News** from any RSS or Atom feeds. Headlines are never read twice, and dead feeds are skipped.
+- **News** from any RSS or Atom feed, or straight from a **Google News search** (`google:Treviso`). Headlines are never read twice, the same story from two sources is only read once, and dead feeds are skipped. Segments can air "sometimes" (`chance: 0.5`).
 - **The config hot-reloads:** save `config/radio.yaml` and everything not yet on air is re-planned within about 15 s.
 - **A web page** at `/` with play/stop, now playing, the script of the segment on air, what's coming up, and buttons to **preview any segment**.
 - **The stream works in any player** (VLC, foobar, phone radio apps, Home Assistant) and shows the current song title (ICY metadata).
@@ -78,7 +86,9 @@ Everything lives in **`config/radio.yaml`**. It's commented, but in short:
 | change the music per time of day | `programming:` → `weekday` / `weekend` blocks with `from:` and `source:` |
 | add a day-specific schedule (e.g. Fridays) | add `fri:` under `programming:`; a single day beats its group |
 | add or move a news slot | `segments:` → copy one, change `at:`, `days:`, `items:` |
-| add a news topic | `feeds:` → a new category with RSS URLs, then use `news: <category>` in a segment |
+| add a news topic | `feeds:` → a new category with RSS URLs or `google:<search>`, then use `news: <category>` in a segment |
+| follow another team | `sports.teams:` → name as ESPN writes it, `say:`, and the ESPN league codes it plays in |
+| change which match events are announced | `sports.events:` (kickoff, goal, red_card, penalty_miss, halftime, second_half, full_time) |
 | change the voice | `voice.voice` (list at `/api/voices`), or `voice:` on a single segment |
 | make segments wait for the song to end | `transitions.segment_timing: after_song` |
 | add a jingle / bed | put MP3s in `config/jingles/`, set `jingles.sting` / `jingles.bed` |
@@ -96,11 +106,12 @@ Use the **Preview** buttons on the web page (or `docker compose exec radio pytho
 | rendering a segment | 1–2 cores for roughly 0.6 × the segment's length (a 60 s news read takes ~35 s) | +~750 MB, freed 2 min later |
 | streaming | one ffmpeg decoder + one MP3 encoder, a few % of one core | ~100 MB |
 
-Back-announcements are skipped while nobody is listening (`when_idle: skip`). Scheduled segments are always rendered, so they're on time when you tune in.
+Live football flashes are only produced while someone is listening. Back-announcements are also skipped while nobody is listening (`when_idle: skip`). Scheduled segments are always rendered, so they're on time when you tune in.
 
 ## Troubleshooting
 
 - **Silence and "Planner: …" on the page:** usually Navidrome. Run `python -m radio check`. Common causes are a wrong password, a playlist that isn't public, or the wrong network.
+- **A team's match isn't followed:** `check` lists the ESPN leagues it can reach and the matches it found for yesterday to tomorrow. A league marked NOT AVAILABLE has a wrong code. To find the right one, open `https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard` and look at the league of a match in that competition.
 - **A feed reads nothing:** `check` lists items per feed. Some sites block unknown clients, so swap in another feed.
 - **The voice is quieter or louder than the music:** change `voice.loudness` (−14 is louder, −18 is quieter).
 - **Starting over:** stop the container and delete `data/state.json`.
@@ -109,10 +120,11 @@ Back-announcements are skipped while nobody is listening (`when_idle: skip`). Sc
 
 | File | Role |
 |---|---|
-| `radio/playout.py` | the timeline: picks songs, places segments at their times, persists state |
+| `radio/playout.py` | the timeline: picks songs, places segments at their times, inserts live flashes, persists state |
 | `radio/streamer.py` | on-demand broadcaster: wall-clock-paced PCM → one ffmpeg MP3 encoder → all listeners |
 | `radio/segments.py` | writes segment scripts and holds all default phrase pools |
-| `radio/sources.py` | Open-Meteo weather/sun and RSS headlines |
+| `radio/sources.py` | Open-Meteo weather/sun, RSS and Google News headlines |
+| `radio/sports.py` | live football: finds your teams' matches, turns score changes into flashes |
 | `radio/tts.py` | Kokoro TTS (loaded on demand) + ffmpeg mastering (loudness, sting, bed) |
 | `radio/navidrome.py` | Subsonic API client |
 | `radio/web.py`, `radio/static/index.html` | stream endpoint with ICY titles, JSON API, player page |

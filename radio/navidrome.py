@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import secrets
 import time
 import urllib.parse
@@ -15,6 +16,14 @@ log = logging.getLogger("radio.navidrome")
 
 class NavidromeError(RuntimeError):
     pass
+
+
+_SECRET_PARAMS = re.compile(r"([?&](?:t|s|p|u)=)[^&\s'\"]*")
+
+
+def redact(text: str) -> str:
+    """Hide Subsonic login values (user, token, salt, password) in URLs before logging them."""
+    return _SECRET_PARAMS.sub(r"\1***", text)
 
 
 class Navidrome:
@@ -40,9 +49,14 @@ class Navidrome:
         if self._session is None:
             self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
         q = {**self._auth(), **{k: v for k, v in params.items() if v is not None}}
-        async with self._session.get(f"{self.url}/rest/{endpoint}", params=q) as r:
-            r.raise_for_status()
-            data = (await r.json(content_type=None))["subsonic-response"]
+        try:
+            async with self._session.get(f"{self.url}/rest/{endpoint}", params=q) as r:
+                r.raise_for_status()
+                data = (await r.json(content_type=None))["subsonic-response"]
+        except aiohttp.ClientResponseError as e:  # its message would contain the URL with the token
+            raise NavidromeError(f"{endpoint}: HTTP {e.status} {e.message}") from None
+        except aiohttp.ClientError as e:
+            raise NavidromeError(f"{endpoint}: {redact(str(e))}") from None
         if data.get("status") != "ok":
             raise NavidromeError(f"{endpoint}: {data.get('error', {}).get('message', data)}")
         return data

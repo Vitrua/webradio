@@ -59,6 +59,7 @@
     <audio id="audio" preload="none"></audio>
   </section>
 
+  <section class="card" id="matchcard" style="display:none"><h2>Football</h2><ol id="matches"></ol></section>
   <section class="card"><h2>Coming up</h2><ol id="next"></ol></section>
   <section class="card"><h2>Recently played</h2><ol id="hist"></ol></section>
 
@@ -102,6 +103,14 @@ async function refresh() {
     $("script").textContent = a && a.text || "";
     $("next").innerHTML = state.next.map(row).join("") || "<li>planning…</li>";
     $("hist").innerHTML = state.history.map(row).join("");
+    const ms = state.matches || [];
+    $("matchcard").style.display = ms.length ? "block" : "none";
+    $("matches").innerHTML = ms.map(m => {
+      const when = new Date(m.start * 1000).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"});
+      const score = m.state === "pre" ? "vs" : `<b>${esc(m.home_score)} – ${esc(m.away_score)}</b>`;
+      const st = m.state === "in" ? `<span class="seg">● ${esc(m.detail)}</span>` : m.state === "post" ? esc(m.detail) : "";
+      return `<li><time style="width:84px">${when}</time><span>${esc(m.home)} ${score} ${esc(m.away)} <span class="np-artist">· ${esc(m.competition)}</span> ${st}</span></li>`;
+    }).join("");
     $("err").textContent = state.planner_error ? "Planner: " + state.planner_error : "";
     if (!$("segs").childElementCount) {
       state.segments.forEach(name => {

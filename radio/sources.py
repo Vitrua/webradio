@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import time
+import urllib.parse
 
 import aiohttp
 import feedparser
@@ -89,8 +91,11 @@ class Sources:
         parsed = await asyncio.to_thread(feedparser.parse, body)
         source = parsed.feed.get("title", "")
         out = []
+        google = "news.google.com" in url
         for e in parsed.entries:
             title = (e.get("title") or "").strip()
+            if google and " - " in title:  # Google News appends " - Publisher"
+                title = title.rsplit(" - ", 1)[0].strip()
             if not title:
                 continue
             ts = e.get("published_parsed") or e.get("updated_parsed")
@@ -103,9 +108,10 @@ class Sources:
             })
         return out
 
-    async def headlines(self, feeds: list, count: int, seen: dict, max_age_hours: float = 24) -> list[dict]:
+    async def headlines(self, feeds: list, count: int, seen: dict, max_age_hours: float = 24,
+                        avoid: list[str] | None = None) -> list[dict]:
         """Newest unseen headlines, taking turns between the feeds of a category."""
-        urls = [f["url"] if isinstance(f, dict) else f for f in feeds]
+        urls = [feed_url(f) for f in feeds]
         results = await asyncio.gather(*(self._feed(u) for u in urls))
         cutoff = time.time() - max_age_hours * 3600
         lists = []
@@ -116,10 +122,40 @@ class Sources:
         picked, keys = [], set()
         while len(picked) < count and any(lists):
             for lst in lists:
-                while lst and lst[0]["key"] in keys:
+                while lst and (lst[0]["key"] in keys or
+                               any(_similar(lst[0]["title"], t) for t in [p["title"] for p in picked] + (avoid or []))):
                     lst.pop(0)
                 if lst and len(picked) < count:
                     item = lst.pop(0)
                     keys.add(item["key"])
                     picked.append(item)
         return picked
+
+
+def feed_url(f) -> str:
+    """A feed is a URL, {url: ...}, or a Google News search: {google: "Lugano"} / "google:Lugano".
+    Google searches accept {google: ..., lang: it, country: IT} for another edition."""
+    if isinstance(f, str) and f.startswith("google:"):
+        f = {"google": f[7:]}
+    if isinstance(f, dict) and "google" in f:
+        lang = f.get("lang", "en")
+        country = f.get("country", "US")
+        q = f["google"]
+        if "when:" not in q:
+            q += f" when:{f.get('days', 1)}d"
+        params = {"q": q, "hl": f"{lang}-{country}" if lang == "en" else lang, "gl": country,
+                  "ceid": f"{country}:{lang}"}
+        return "https://news.google.com/rss/search?" + urllib.parse.urlencode(params)
+    return f["url"] if isinstance(f, dict) else str(f)
+
+
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+def _similar(a: str, b: str) -> bool:
+    """True for two headlines about the same story (mostly the same words)."""
+    wa = {w for w in _WORD.findall(a.lower()) if len(w) > 3}
+    wb = {w for w in _WORD.findall(b.lower()) if len(w) > 3}
+    if not wa or not wb:
+        return False
+    return len(wa & wb) / min(len(wa), len(wb)) >= 0.6

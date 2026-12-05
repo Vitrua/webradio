@@ -11,6 +11,10 @@ import collections
 import logging
 import time
 
+import numpy as np
+
+from .navidrome import redact
+
 log = logging.getLogger("radio.stream")
 
 RATE = 44100
@@ -148,12 +152,11 @@ class Broadcaster:
                 continue
             self.on_air = item
             offset = t - item["start"]
-            length = item["end"] - t
-            samples = int(round(length * RATE))
+            samples = int(round((item["end"] - t) * RATE))
             if samples <= 0:
                 await write(b"\0" * FRAME)
                 continue
-            await self._play(item, offset, samples, fade_in=first and offset > 0.5, write=write)
+            await self._play(item, t, offset, fade_in=first and offset > 0.5, write=write)
             first = False
 
     def _input(self, item: dict) -> str:
@@ -162,43 +165,66 @@ class Broadcaster:
         song = item["song"]
         return song.get("file") or self.planner.nav.stream_url(song["id"])
 
-    async def _play(self, item: dict, offset: float, samples: int, fade_in: bool, write) -> None:
-        length = samples / RATE
+    async def _play(self, item: dict, t0: float, offset: float, fade_in: bool, write) -> None:
+        """Decode one item from `offset` seconds in. If the planner shortens the item while it plays
+        (a live flash), stop at the new end with a quick fade done here on the PCM."""
+        planned_end = item["end"]
+        length = planned_end - t0
         filters = []
-        if fade_in:
+        if item.get("fade_in") and offset < 0.05:
+            filters.append(f"afade=t=in:d={float(item['fade_in']):.2f}")
+        elif fade_in:
             filters.append("afade=t=in:d=0.8")
         fade = float(item.get("fade_out") or 0)
         if fade > 0:
             st = max(0.0, length - fade)
             filters.append(f"afade=t=out:st={st:.3f}:d={min(fade, length):.3f}")
         filters.append("apad")
+        src_pos = offset + float(item.get("src_offset", 0))
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
-        if offset > 0.05:
-            cmd += ["-ss", f"{offset:.3f}"]
+        if src_pos > 0.05:
+            cmd += ["-ss", f"{src_pos:.3f}"]
         cmd += ["-i", self._input(item), "-vn", "-af", ",".join(filters),
                 "-t", f"{length:.6f}", "-f", "s16le", "-ar", str(RATE), "-ac", "2", "pipe:1"]
         dec = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE,
                                                    stderr=asyncio.subprocess.PIPE)
-        remaining = samples * FRAME
+        done = 0  # samples sent for this item
+
+        def target() -> int:
+            return max(0, int(round((item["end"] - t0) * RATE)))
+
         try:
-            while remaining > 0:
+            while done < target():
+                want = min(CHUNK // FRAME, target() - done)
                 try:
-                    data = await dec.stdout.readexactly(min(CHUNK, remaining))
+                    data = await dec.stdout.readexactly(want * FRAME)
                 except asyncio.IncompleteReadError as e:
                     data = e.partial
                 data = data[:len(data) // FRAME * FRAME]
                 if not data:
                     break
-                remaining -= len(data)
+                end = target()
+                n = len(data) // FRAME
+                if item["end"] != planned_end:  # cut short while playing: fade out by hand
+                    fade_n = int(float(item.get("fade_out") or 2.0) * RATE)
+                    pos = np.arange(done, done + n)
+                    gain = np.clip((end - pos) / max(1, fade_n), 0.0, 1.0)
+                    if gain.min() < 1.0:
+                        pcm = np.frombuffer(data, dtype=np.int16).reshape(-1, 2).astype(np.float32)
+                        data = (pcm * gain[:, None]).astype(np.int16).tobytes()
+                if done + n > end:
+                    n = end - done
+                    data = data[:n * FRAME]
+                done += n
                 await write(data)
         finally:
             if dec.returncode is None:
                 dec.kill()
             _, err = await dec.communicate()
             if err and err.strip():
-                log.warning("decoder: %s", err.decode(errors="replace").strip()[:300])
+                log.warning("decoder: %s", redact(err.decode(errors="replace").strip())[:300])
         # a broken source must not shift the clock: fill the rest of its slot with silence
-        while remaining > 0:
-            n = min(CHUNK, remaining)
-            await write(b"\0" * n)
-            remaining -= n
+        while done < target():
+            n = min(CHUNK // FRAME, target() - done)
+            await write(b"\0" * (n * FRAME))
+            done += n

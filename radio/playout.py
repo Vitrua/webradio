@@ -87,6 +87,9 @@ class Planner:
             try:
                 while cursor < horizon:
                     cursor = await self._plan_next(cursor, listening)
+                    self._normalize(max(0, len(self.items) - 6))  # a flash may have moved things meanwhile
+                    if self.items:
+                        cursor = max(cursor, self.items[-1]["end"])
                     self.save()
                 self.last_error = ""
             except Exception as e:
@@ -148,10 +151,11 @@ class Planner:
         slots = self._slots_between(min(since, cursor), end)
         self.state["slots_checked_until"] = end
 
+        for _, _, key in slots:
+            self.state["fired"][key] = time.time()
+        slots = [x for x in slots if random.random() <= float(x[0].get("chance", 1.0))]
         if slots:
             T = slots[0][1]
-            for _, _, key in slots:
-                self.state["fired"][key] = time.time()
             prev = self._last_song()
             if T <= cursor:  # its time already came during a segment: speak now, song after
                 self.state["pending"] = song
@@ -252,14 +256,64 @@ class Planner:
                           "title": rule.get("title") or rule["name"], "artist": self.cfg["station"]["name"],
                           "slot": slot, "text": "\n".join(paragraphs)})
 
-    async def render(self, rule: dict, paragraphs: list[str]) -> tuple[str, float]:
+    async def render(self, rule: dict, paragraphs: list[str], jingles: dict | None = None) -> tuple[str, float]:
         vcfg = dict(self.cfg["voice"])
         for k in ("voice", "speed"):
             if rule.get(k):
                 vcfg[k] = rule[k]
         out = str(self.data / "segments" / f"{secrets.token_hex(6)}.wav")
-        dur = await asyncio.to_thread(self.tts.render, paragraphs, out, vcfg, self.cfg["jingles"])
+        dur = await asyncio.to_thread(self.tts.render, paragraphs, out, vcfg,
+                                      self.cfg["jingles"] if jingles is None else jingles)
         return out, dur
+
+    # ---- live interruptions --------------------------------------------
+    async def insert_flash(self, paragraphs: list[str], voice: str | None = None, sting: str = "",
+                           title: str = "Flash") -> None:
+        """Break into the stream as soon as possible: the song fades out, the flash plays,
+        then the same song fades back in where it left off. Everything after moves later."""
+        path, dur = await self.render({"voice": voice}, paragraphs, {"sting": sting, "bed": ""})
+        tr = self.cfg["transitions"]
+        gap = float(tr["gap_seconds"])
+        t_cut = time.time() + 5.0  # the streamer works ~2.5 s ahead of the clock
+        cur = self.item_at(t_cut)
+        flash = {"kind": "segment", "file": path, "title": title, "artist": self.cfg["station"]["name"],
+                 "text": "\n".join(paragraphs), "id": secrets.token_hex(4)}
+        if cur is None or cur["kind"] == "segment" or cur["end"] - t_cut < 10:
+            # between items, during speech, or a song about to end: go right after it
+            t_ins = cur["end"] if cur else t_cut
+            idx = self.items.index(cur) + 1 if cur else next(
+                (i for i, it in enumerate(self.items) if it["start"] >= t_cut), len(self.items))
+            flash.update(start=t_ins, end=t_ins + dur)
+            self.items.insert(idx, flash)
+        else:
+            fade = 2.0
+            rewind = fade  # replay the part that faded out
+            orig_end = cur["end"]
+            idx = self.items.index(cur)
+            rest = dict(cur, id=secrets.token_hex(4))
+            cur["end"] = t_cut
+            cur["fade_out"] = fade
+            flash.update(start=t_cut, end=t_cut + dur)
+            resume = t_cut + dur + gap
+            rest["start"] = resume
+            rest["src_offset"] = float(cur.get("src_offset", 0)) + (t_cut - cur["start"]) - rewind
+            rest["end"] = resume + (orig_end - t_cut) + rewind
+            rest["fade_in"] = 1.5
+            self.items[idx + 1:idx + 1] = [flash, rest]
+        self._normalize(from_index=self.items.index(flash))
+        self.save()
+        log.info("flash on air at %s (%.0fs): %s", self._local(flash["start"]).strftime("%H:%M:%S"), dur,
+                 " ".join(paragraphs)[:120])
+
+    def _normalize(self, from_index: int = 0) -> None:
+        """Push items later so none overlaps the one before it (list order = play order)."""
+        items = self.items
+        for i in range(max(1, from_index), len(items)):
+            prev, it = items[i - 1], items[i]
+            if it["start"] < prev["end"] - 0.001:
+                delta = prev["end"] - it["start"]
+                it["start"] += delta
+                it["end"] += delta
 
     async def preview(self, name: str) -> tuple[str, str]:
         rule = next((r for r in self.cfg["segments"] if r["name"] == name), None)
