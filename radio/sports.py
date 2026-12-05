@@ -10,6 +10,7 @@ import asyncio
 import logging
 import time
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import aiohttp
 
@@ -71,8 +72,9 @@ class Sports:
     async def _scoreboard(self, league: str, dates: str | None = None) -> dict:
         params = {"dates": dates} if dates else {}
         async with self._s().get(ESPN.format(league=league), params=params) as r:
-            if r.status >= 400:
+            if 400 <= r.status < 500:
                 raise ValueError(f"HTTP {r.status}")
+            r.raise_for_status()
             return await r.json(content_type=None)
 
     def _teams(self) -> list[dict]:
@@ -125,29 +127,42 @@ class Sports:
         }
 
     async def discover(self) -> None:
+        """Find today's and tomorrow's matches of the followed teams (ESPN takes one date per request)."""
         teams = self._teams()
         today = datetime.now(self.cfg.tz).date()
-        dates = f"{(today - timedelta(days=1)):%Y%m%d}-{(today + timedelta(days=1)):%Y%m%d}"
+        days = [today, today + timedelta(days=1)]
         leagues = sorted({lg for t in teams for lg in (t.get("leagues") or [])} - self._bad_leagues)
-        found: dict[str, dict] = {}
+        # keep matches still being followed (e.g. one that started before midnight)
+        found: dict[str, dict] = {k: m for k, m in self.matches.items()
+                                  if m["state"] == "in" or self.state.get(k, {}).get("state") == "in"}
         for league in leagues:
-            try:
-                data = await self._scoreboard(league, dates)
-            except Exception as e:
-                log.warning("league %s unavailable (%s); skipping it", league, e)
-                self._bad_leagues.add(league)
-                continue
-            name = ((data.get("leagues") or [{}])[0]).get("name", "")
-            for ev in data.get("events", []):
-                m = self._parse(ev, league, name, teams)
-                if m and time.time() - 6 * 3600 < m["start"] < time.time() + 36 * 3600:
-                    found[m["id"]] = m
+            for day in days:
+                try:
+                    data = await self._scoreboard(league, f"{day:%Y%m%d}")
+                except ValueError as e:  # HTTP 4xx: this league code doesn't exist at ESPN
+                    log.warning("league %s unavailable (%s); skipping it", league, e)
+                    self._bad_leagues.add(league)
+                    break
+                except Exception as e:  # network hiccup: try again at the next discovery
+                    log.warning("league %s: %s", league, e)
+                    break
+                name = ((data.get("leagues") or [{}])[0]).get("name", "")
+                for ev in data.get("events", []):
+                    m = self._parse(ev, league, name, teams)
+                    if m and m["id"] not in found and time.time() - 6 * 3600 < m["start"] < time.time() + 48 * 3600:
+                        found[m["id"]] = m
         self.matches = found
         self._last_discovery = time.time()
         if found:
             log.info("matches followed: %s", "; ".join(
                 f"{m['home']['name']} v {m['away']['name']} {datetime.fromtimestamp(m['start'], self.cfg.tz):%a %H:%M}"
                 for m in found.values()))
+
+    @staticmethod
+    def _match_dates(m: dict) -> set[str]:
+        """The date(s) ESPN may file a match under (UTC and US Eastern can differ around midnight)."""
+        start = datetime.fromtimestamp(m["start"], ZoneInfo("UTC"))
+        return {f"{start:%Y%m%d}", f"{start.astimezone(ZoneInfo('America/New_York')):%Y%m%d}"}
 
     # ---- main loop -----------------------------------------------------
     async def run(self) -> None:
@@ -171,10 +186,12 @@ class Sports:
             nxt = min(soon) if soon else now + 1800
             return max(30.0, min(nxt - now, 1800.0))
         teams = self._teams()
-        today = datetime.now(self.cfg.tz).date()
-        dates = f"{(today - timedelta(days=1)):%Y%m%d}-{(today + timedelta(days=1)):%Y%m%d}"
-        for league in {m["league"] for m in live}:
-            data = await self._scoreboard(league, dates)
+        for league, date in {(m["league"], d) for m in live for d in self._match_dates(m)}:
+            try:
+                data = await self._scoreboard(league, date)
+            except Exception as e:
+                log.warning("live update for %s failed: %s", league, e)
+                continue
             name = ((data.get("leagues") or [{}])[0]).get("name", "")
             for ev in data.get("events", []):
                 m = self._parse(ev, league, name, teams)

@@ -125,7 +125,7 @@ Live football flashes are only produced while someone is listening. Back-announc
 ## Troubleshooting
 
 - **Silence and "Planner: …" on the page:** usually Navidrome. Run `python -m radio check`. Common causes are a wrong password, a playlist that isn't public, or the wrong network.
-- **A team's match isn't followed:** `check` lists the ESPN leagues it can reach and the matches it found for yesterday to tomorrow. A league marked NOT AVAILABLE has a wrong code. To find the right one, open `https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard` and look at the league of a match in that competition.
+- **A team's match isn't followed:** `check` lists the ESPN leagues it can reach and the matches it found for today and tomorrow. A league marked NOT AVAILABLE has a wrong code. To find the right one, open `https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard` and look at the league of a match in that competition.
 - **A feed reads nothing:** `check` lists items per feed. Some sites block unknown clients, so swap in another feed.
 - **The voice is quieter or louder than the music:** change `voice.loudness` (−14 is louder, −18 is quieter).
 - **Starting over:** stop the container and delete `data/state.json`.

@@ -121,7 +121,7 @@ async def check() -> None:
             print(f"  match: {m['home']['name']} v {m['away']['name']}, {m['competition']}, "
                   f"{datetime.fromtimestamp(m['start'], cfg.tz):%a %d %b %H:%M}, {m['detail']}")
         if not sp.matches:
-            print("  no matches for your teams between yesterday and tomorrow")
+            print("  no matches for your teams today or tomorrow")
         await sp.close()
     for cat, meta in cfg["feeds"].items():
         for f in meta["feeds"]:

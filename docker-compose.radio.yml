@@ -30,7 +30,7 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "2.0"              # voice rendering never takes more than half the N100
+          cpus: "1.0"              # voice rendering never takes more than half the N100
           memory: 1500M
     restart: unless-stopped
 
