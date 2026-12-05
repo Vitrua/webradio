@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Radio</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --muted:#8a91a0; --text:#e9ecf1; --accent:#ff7a59; --line:#262a33; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:640px; margin:0 auto; padding:28px 18px 60px; }
+  header { display:flex; align-items:center; justify-content:space-between; margin-bottom:18px; }
+  h1 { font-size:20px; margin:0; letter-spacing:.2px; }
+  .live { font-size:12px; color:var(--muted); }
+  .live b { color:var(--accent); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; margin-bottom:14px; }
+  .player { display:flex; gap:16px; align-items:center; }
+  button.play { flex:none; width:64px; height:64px; border-radius:50%; border:0; background:var(--accent); color:#1a0f0b; font-size:26px; cursor:pointer; }
+  button.play:focus-visible { outline:3px solid #fff; outline-offset:3px; }
+  .np-title { font-size:18px; font-weight:600; }
+  .np-artist { color:var(--muted); }
+  .bar { height:4px; background:var(--line); border-radius:2px; margin-top:10px; overflow:hidden; }
+  .bar i { display:block; height:100%; width:0; background:var(--accent); transition:width 1s linear; }
+  .script { white-space:pre-wrap; color:var(--muted); font-size:13px; margin-top:12px; display:none; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); margin:0 0 10px; font-weight:600; }
+  ol { list-style:none; margin:0; padding:0; }
+  li { display:flex; gap:12px; padding:7px 0; border-top:1px solid var(--line); }
+  li:first-child { border-top:0; }
+  li time { flex:none; width:44px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  li .seg { color:var(--accent); }
+  .tools { display:flex; flex-wrap:wrap; gap:8px; }
+  .tools button { background:transparent; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; cursor:pointer; }
+  .tools button:hover { border-color:var(--accent); }
+  #pv { margin-top:12px; }
+  #pv audio { width:100%; margin-top:8px; }
+  .err { color:#ff8b8b; font-size:13px; }
+  .url { font-size:12px; color:var(--muted); word-break:break-all; margin-top:10px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="station">Radio</h1>
+    <div class="live" id="live"></div>
+  </header>
+
+  <section class="card">
+    <div class="player">
+      <button class="play" id="play" aria-label="Play">▶</button>
+      <div style="flex:1;min-width:0">
+        <div class="np-title" id="title">…</div>
+        <div class="np-artist" id="artist"></div>
+        <div class="bar"><i id="progress"></i></div>
+      </div>
+    </div>
+    <div class="script" id="script"></div>
+    <div class="err" id="err"></div>
+    <div class="url">Stream URL for any player: <span id="url"></span></div>
+    <audio id="audio" preload="none"></audio>
+  </section>
+
+  <section class="card"><h2>Coming up</h2><ol id="next"></ol></section>
+  <section class="card"><h2>Recently played</h2><ol id="hist"></ol></section>
+
+  <section class="card">
+    <h2>Preview a segment</h2>
+    <div class="tools" id="segs"></div>
+    <div id="pv"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const audio = $("audio");
+const streamUrl = new URL("stream.mp3", location.href).href;
+$("url").textContent = streamUrl;
+let state = null, playing = false;
+
+$("play").onclick = () => {
+  if (playing) { audio.pause(); audio.removeAttribute("src"); audio.load(); playing = false; }
+  else { audio.src = "stream.mp3?t=" + Date.now(); audio.play(); playing = true; }
+  $("play").textContent = playing ? "■" : "▶";
+  $("play").setAttribute("aria-label", playing ? "Stop" : "Play");
+};
+
+const hhmm = t => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+const esc = s => (s || "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const row = i => `<li><time>${hhmm(i.start)}</time><span>${i.kind === "segment"
+  ? `<span class="seg">🎙 ${esc(i.title)}</span>` : `${esc(i.title)} <span class="np-artist">· ${esc(i.artist)}</span>`}</span></li>`;
+
+async function refresh() {
+  try {
+    const r = await fetch("api/now", {cache: "no-store"});
+    state = await r.json();
+    state.fetched = Date.now() / 1000;
+    $("station").textContent = state.station;
+    document.title = state.station;
+    $("live").innerHTML = state.streaming ? `<b>●</b> live · ${state.listeners} listening` : "idle · press play";
+    const a = state.on_air;
+    $("title").textContent = a ? (a.kind === "segment" ? "🎙 " + a.title : a.title) : "—";
+    $("artist").textContent = a ? a.artist + (a.album ? " · " + a.album : "") : "";
+    $("script").style.display = a && a.kind === "segment" ? "block" : "none";
+    $("script").textContent = a && a.text || "";
+    $("next").innerHTML = state.next.map(row).join("") || "<li>planning…</li>";
+    $("hist").innerHTML = state.history.map(row).join("");
+    $("err").textContent = state.planner_error ? "Planner: " + state.planner_error : "";
+    if (!$("segs").childElementCount) {
+      state.segments.forEach(name => {
+        const b = document.createElement("button");
+        b.textContent = name;
+        b.onclick = () => preview(name, b);
+        $("segs").appendChild(b);
+      });
+    }
+  } catch (e) { $("err").textContent = "Can't reach the radio server."; }
+}
+
+function tick() {
+  if (!state || !state.on_air) return;
+  const a = state.on_air, now = state.server_time + (Date.now() / 1000 - state.fetched);
+  const pct = Math.min(100, (now - a.start) / (a.end - a.start) * 100);
+  $("progress").style.width = pct + "%";
+  if (now > a.end) refresh();
+}
+
+async function preview(name, btn) {
+  btn.disabled = true;
+  $("pv").textContent = "Rendering “" + name + "”… (this takes a little while)";
+  try {
+    const r = await fetch("api/preview/" + encodeURIComponent(name), {method: "POST"});
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    $("pv").innerHTML = `<div class="script" style="display:block">${esc(d.text)}</div><audio controls autoplay src="${d.audio.slice(1)}"></audio>`;
+  } catch (e) { $("pv").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  btn.disabled = false;
+}
+
+refresh();
+setInterval(refresh, 15000);
+setInterval(tick, 1000);
+</script>
+</body>
+</html>

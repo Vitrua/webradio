@@ -1,0 +1,165 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  Radio configuration. Saved changes are picked up automatically within ~15 s
+#  (everything not yet on air is re-planned). Times are HH:MM, 24h, in station.timezone.
+#  Check it with:  docker compose exec radio python -m radio check
+# ─────────────────────────────────────────────────────────────────────────────
+
+station:
+  name: "Vitrua Radio"
+  timezone: "Europe/Zurich"
+  bitrate: 192                 # MP3 kbps
+  clock: "24h"                 # how times are spoken: 24h ("nineteen thirty") or 12h ("seven thirty p.m.")
+  lookahead_minutes: 8         # how far ahead the playout is planned (segments are rendered this early)
+  idle_shutdown_seconds: 20    # stop encoding this long after the last listener leaves
+
+navidrome:
+  url: "http://navidrome:4533"
+  user: "radio"
+  password: "${NAVIDROME_PASSWORD}"
+  # Optional: read files from disk instead of streaming them through Navidrome.
+  # Needs "Report Real Path" enabled for the radio player in Navidrome, and the music folder mounted.
+  music_dir: ""
+  navidrome_music_dir: ""
+
+voice:
+  # Kokoro voices. American: af_heart, af_bella, af_nicole, am_michael, am_fenrir, am_puck ...
+  # British: bf_emma, bf_isabella, bm_george, bm_fable, bm_lewis ...
+  # Blends work too: "af_heart:0.6+bf_emma:0.4". Full list: /api/voices
+  voice: "af_heart"
+  speed: 1.0
+  loudness: -16                # LUFS of spoken segments; raise towards -14 if voice sounds quieter than music
+  keep_loaded_seconds: 120     # free the voice model's memory after this much idle time
+
+units:
+  temperature: celsius         # or fahrenheit
+  wind: kmh                    # or mph
+
+# Default cities for weather and sunrise/sunset. A name is looked up automatically;
+# use {name: ..., lat: ..., lon: ..., say: ...} to pin a place or change how it's pronounced.
+cities:
+  - Lugano
+  - { name: Zurich, say: "Zurich" }
+
+day_groups:
+  weekday: [mon, tue, wed, thu, fri]
+  weekend: [sat, sun]
+
+# What music plays when. Each block runs until the next one starts.
+# A source can be:
+#   { random: true }                 whole library, shuffled
+#   { genre: "Rock" }                random songs of one genre
+#   { playlist: "Morning" }          a Navidrome playlist (smart playlists work); must be public or owned by the radio user
+#   { playlists: ["Chill", "Jazz"] } several playlists mixed
+#   { starred: true }                songs starred by the radio user
+programming:
+  weekday:
+    - { from: "00:00", source: { random: true } }
+    - { from: "06:30", source: { random: true } }     # e.g. { playlist: "Morning" }
+    - { from: "13:00", source: { random: true } }     # e.g. { playlist: "Focus" }
+    - { from: "20:00", source: { random: true } }     # e.g. { playlist: "Evening chill" }
+  weekend:
+    - { from: "00:00", source: { random: true } }
+    - { from: "09:00", source: { random: true } }     # e.g. { starred: true }
+
+rotation:
+  avoid_repeat_songs: 40       # a song can't come back within this many songs
+  avoid_repeat_artist: 4       # nor the same artist within this many
+
+transitions:
+  segment_timing: fade         # fade: the song fades out right at the segment's time
+                               # after_song: the segment waits for the current song to end
+  fade_out_seconds: 4
+  min_song_seconds: 45         # if less than this would play before a segment, play the segment first
+  gap_seconds: 0.4             # silence after a segment before the next song
+
+jingles:
+  sting: ""                    # e.g. /config/jingles/sting.mp3, played before every segment
+  bed: ""                      # e.g. /config/jingles/bed.mp3, music looped quietly under the voice
+  bed_volume: 0.12
+
+# ─── Spoken segments ──────────────────────────────────────────────────────────
+# Each segment is a list of blocks, read one after the other:
+#   greeting       "Good morning! It's seven o'clock on Monday, December the eighth…"
+#   time           a time check
+#   station_id     "You're listening to …"
+#   weather        current conditions + today's range (after 17:00: tomorrow's forecast)
+#   sun            sunrise / sunset / daylight (after sunset: tomorrow's sunrise)
+#   news:<feed>    headlines from a feed category below; options: count, summaries, max_age_hours, say_if_empty
+#   text:"…"       your own sentence; {station} {time} {date} {weekday} {part} are filled in
+#   back_announce  "That was X by Y" (+ sometimes "up next")
+# Per segment you can also set: days (a day group, day names or "all"), voice, speed,
+# cities (for weather/sun), when_idle (skip|render, for every_songs segments).
+segments:
+  # weekdays
+  - name: Morning show
+    days: weekday
+    at: ["07:00"]
+    items: [greeting, weather, sun, { news: swiss, count: 3 }, station_id]
+
+  - name: World news
+    days: weekday
+    at: ["08:00", "12:00", "18:00"]
+    items: [time, { news: world, count: 4 }]
+
+  - name: Lunch weather
+    days: weekday
+    at: ["12:30"]
+    items: [weather]
+
+  - name: Anime news
+    days: all
+    at: ["17:00"]
+    voice: "af_bella"
+    items: [{ news: anime, count: 4 }]
+
+  - name: Games news
+    days: all
+    at: ["19:00"]
+    voice: "am_puck"
+    items: [{ news: games, count: 4 }]
+
+  - name: Evening outlook
+    days: all
+    at: ["21:30"]
+    items: [greeting, weather, sun]
+
+  # weekend
+  - name: Weekend morning
+    days: weekend
+    at: ["09:00"]
+    items: [greeting, weather, sun, { news: world, count: 3 }, { news: anime, count: 2 }]
+
+  - name: Weekend news
+    days: weekend
+    at: ["13:00"]
+    items: [time, { news: swiss, count: 2 }, { news: world, count: 3 }]
+
+  # between songs
+  - name: Back announce
+    every_songs: 4
+    chance: 0.8                # sometimes stay quiet, for variety
+    when_idle: skip            # don't spend CPU on these when nobody is listening
+    items: [back_announce]
+
+# News feed categories: any RSS/Atom URLs. Run `python -m radio check` to test them.
+# The category name is used in the intros ("Here are the latest {topic} headlines");
+# world, swiss, anime, games and tech have their own intro lines.
+feeds:
+  world:
+    - https://feeds.bbci.co.uk/news/world/rss.xml
+  swiss:
+    - https://feeds.thelocal.com/rss/ch
+    - https://lenews.ch/feed/
+  anime:
+    - https://www.animenewsnetwork.com/all/rss.xml?ann-edition=w
+    - https://myanimelist.net/rss/news.xml
+  games:
+    - https://www.gamespot.com/feeds/game-news
+    - https://www.pcgamer.com/rss/
+
+# Add or replace any phrase pool (see radio/segments.py for all keys and the defaults).
+phrases:
+  station_id:
+    - "You're listening to {station}."
+    - "{station}. Music, news and weather, all day long."
+    - "This is {station}, coming to you from Ticino."

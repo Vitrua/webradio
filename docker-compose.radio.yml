@@ -1,0 +1,39 @@
+# Add this service to your main docker-compose.yml (under `services:`), or run it on its own with
+#   docker compose -f docker-compose.radio.yml up -d --build
+# Assumes this repo is cloned at /home/giacomo/webradio — adjust the paths if not.
+
+services:
+  radio:
+    build: /home/giacomo/webradio
+    container_name: radio
+    user: "1000:1000"
+    environment:
+      - TZ=Europe/Zurich
+      - NAVIDROME_PASSWORD=${RADIO_NAVIDROME_PASSWORD}
+    volumes:
+      - /home/giacomo/webradio/config:/config        # radio.yaml + jingles
+      - /home/giacomo/webradio/data:/data            # playout state + rendered segments
+      - /home/giacomo/webradio/models:/models        # voice model (~350 MB, downloaded on first start)
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=traefik-public-music"
+      - "traefik.http.routers.radio.rule=Host(`radio.vitrua.top`)"
+      - "traefik.http.routers.radio.entrypoints=websecure"
+      - "traefik.http.routers.radio.tls.certresolver=myresolver"
+      - "traefik.http.routers.radio.middlewares=radio-auth"
+      - "traefik.http.services.radio.loadbalancer.server.port=8000"
+      # Personal use only: keep it behind a password. Generate with
+      #   htpasswd -nB yourname     (then double every $ -> $$ in this file)
+      - "traefik.http.middlewares.radio-auth.basicauth.users=${RADIO_BASIC_AUTH}"
+    networks:
+      - traefik-public-music       # the network Navidrome is on, so http://navidrome:4533 resolves
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"              # voice rendering never takes more than half the N100
+          memory: 1500M
+    restart: unless-stopped
+
+networks:
+  traefik-public-music:
+    external: true

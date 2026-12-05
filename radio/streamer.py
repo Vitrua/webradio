@@ -1,0 +1,204 @@
+"""Turns the playout into one shared MP3 stream, but only while someone is listening.
+
+When the first listener connects, the broadcaster looks up what the playout says is on air at this
+exact moment, seeks into it and plays on from there, paced by the wall clock. When the last listener
+leaves, ffmpeg is stopped after a short grace period and the CPU goes back to idle.
+"""
+from __future__ import annotations
+
+import asyncio
+import collections
+import logging
+import time
+
+log = logging.getLogger("radio.stream")
+
+RATE = 44100
+FRAME = 4  # s16le stereo
+CHUNK = RATE * FRAME // 10  # 100 ms
+LEAD = 2.5  # seconds of audio produced ahead of the wall clock
+
+
+class Listener:
+    def __init__(self, icy: bool):
+        self.queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=400)
+        self.icy = icy
+        self.since_meta = 0
+        self.sent_title = None
+        self.dropped = False
+
+
+class Broadcaster:
+    def __init__(self, planner, cfg):
+        self.planner = planner
+        self.cfg = cfg
+        self.listeners: set[Listener] = set()
+        self.task: asyncio.Task | None = None
+        self._stop_timer: asyncio.TimerHandle | None = None
+        self.burst: collections.deque[bytes] = collections.deque()
+        self.burst_bytes = 0
+        self.on_air: dict | None = None
+        self.started_at = 0.0
+
+    @property
+    def bitrate(self) -> int:
+        return int(self.cfg["station"]["bitrate"])
+
+    # ---- listeners -----------------------------------------------------
+    def add(self, icy: bool) -> Listener:
+        lst = Listener(icy)
+        for chunk in self.burst:
+            lst.queue.put_nowait(chunk)
+        self.listeners.add(lst)
+        if self._stop_timer:
+            self._stop_timer.cancel()
+            self._stop_timer = None
+        if not self.task or self.task.done():
+            self.task = asyncio.create_task(self._run())
+        return lst
+
+    def remove(self, lst: Listener) -> None:
+        self.listeners.discard(lst)
+        if not self.listeners and self.task and not self._stop_timer:
+            grace = float(self.cfg["station"]["idle_shutdown_seconds"])
+            self._stop_timer = asyncio.get_running_loop().call_later(grace, self._stop_if_idle)
+
+    def _stop_if_idle(self) -> None:
+        self._stop_timer = None
+        if not self.listeners and self.task:
+            log.info("no listeners, stopping the encoder")
+            self.task.cancel()
+
+    def _publish(self, data: bytes) -> None:
+        self.burst.append(data)
+        self.burst_bytes += len(data)
+        limit = self.bitrate * 1000 // 8 * 2  # ~2 s for quick start
+        while self.burst_bytes > limit and len(self.burst) > 1:
+            self.burst_bytes -= len(self.burst.popleft())
+        for lst in list(self.listeners):
+            try:
+                lst.queue.put_nowait(data)
+            except asyncio.QueueFull:
+                log.info("dropping a listener that can't keep up")
+                self.listeners.discard(lst)
+                lst.dropped = True
+
+    # ---- the audio pipeline --------------------------------------------
+    async def _run(self) -> None:
+        log.info("listener connected, starting the encoder")
+        enc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-f", "s16le", "-ar", str(RATE), "-ac", "2", "-i", "pipe:0",
+            "-c:a", "libmp3lame", "-b:a", f"{self.bitrate}k", "-f", "mp3", "-flush_packets", "1", "pipe:1",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+        reader = asyncio.create_task(self._read_encoder(enc))
+        try:
+            await self._feed(enc)
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            log.exception("stream pipeline crashed")
+        finally:
+            reader.cancel()
+            if enc.returncode is None:
+                enc.kill()
+            await enc.wait()
+            self.burst.clear()
+            self.burst_bytes = 0
+            self.on_air = None
+            for lst in list(self.listeners):
+                lst.dropped = True
+            self.listeners.clear()
+
+    async def _read_encoder(self, enc) -> None:
+        while True:
+            data = await enc.stdout.read(4096)
+            if not data:
+                return
+            self._publish(data)
+
+    async def _feed(self, enc) -> None:
+        start = time.time()
+        written = 0  # samples
+        silence = b"\0" * CHUNK
+
+        def pos() -> float:
+            return start + written / RATE
+
+        async def write(data: bytes) -> None:
+            nonlocal written
+            while pos() - time.time() > LEAD:
+                await asyncio.sleep(0.05)
+            enc.stdin.write(data)
+            await enc.stdin.drain()
+            written += len(data) // FRAME
+
+        first = True
+        while True:
+            t = pos()
+            item = self.planner.item_at(t)
+            if item is None:
+                self.on_air = None
+                nxt = self.planner.next_start_after(t)
+                until = min(nxt if nxt else t + 1.0, t + 1.0)
+                n = max(FRAME, int((until - t) * RATE) * FRAME)
+                while n > 0:
+                    await write(silence[:min(n, CHUNK)])
+                    n -= CHUNK
+                continue
+            self.on_air = item
+            offset = t - item["start"]
+            length = item["end"] - t
+            samples = int(round(length * RATE))
+            if samples <= 0:
+                await write(b"\0" * FRAME)
+                continue
+            await self._play(item, offset, samples, fade_in=first and offset > 0.5, write=write)
+            first = False
+
+    def _input(self, item: dict) -> str:
+        if item["kind"] == "segment":
+            return item["file"]
+        song = item["song"]
+        return song.get("file") or self.planner.nav.stream_url(song["id"])
+
+    async def _play(self, item: dict, offset: float, samples: int, fade_in: bool, write) -> None:
+        length = samples / RATE
+        filters = []
+        if fade_in:
+            filters.append("afade=t=in:d=0.8")
+        fade = float(item.get("fade_out") or 0)
+        if fade > 0:
+            st = max(0.0, length - fade)
+            filters.append(f"afade=t=out:st={st:.3f}:d={min(fade, length):.3f}")
+        filters.append("apad")
+        cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
+        if offset > 0.05:
+            cmd += ["-ss", f"{offset:.3f}"]
+        cmd += ["-i", self._input(item), "-vn", "-af", ",".join(filters),
+                "-t", f"{length:.6f}", "-f", "s16le", "-ar", str(RATE), "-ac", "2", "pipe:1"]
+        dec = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE,
+                                                   stderr=asyncio.subprocess.PIPE)
+        remaining = samples * FRAME
+        try:
+            while remaining > 0:
+                try:
+                    data = await dec.stdout.readexactly(min(CHUNK, remaining))
+                except asyncio.IncompleteReadError as e:
+                    data = e.partial
+                data = data[:len(data) // FRAME * FRAME]
+                if not data:
+                    break
+                remaining -= len(data)
+                await write(data)
+        finally:
+            if dec.returncode is None:
+                dec.kill()
+            _, err = await dec.communicate()
+            if err and err.strip():
+                log.warning("decoder: %s", err.decode(errors="replace").strip()[:300])
+        # a broken source must not shift the clock: fill the rest of its slot with silence
+        while remaining > 0:
+            n = min(CHUNK, remaining)
+            await write(b"\0" * n)
+            remaining -= n

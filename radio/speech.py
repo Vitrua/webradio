@@ -1,0 +1,127 @@
+"""Turns numbers, times and dates into words, and picks varied phrases."""
+from __future__ import annotations
+
+import html
+import random
+import re
+from datetime import datetime
+
+_ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+_TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
+_ORD = {1: "first", 2: "second", 3: "third", 5: "fifth", 8: "eighth", 9: "ninth", 12: "twelfth"}
+MONTHS = "January February March April May June July August September October November December".split()
+DAYS = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
+
+
+def num(n: int) -> str:
+    n = int(n)
+    if n < 0:
+        return "minus " + num(-n)
+    if n < 20:
+        return _ONES[n]
+    if n < 100:
+        t, o = divmod(n, 10)
+        return _TENS[t] + ("-" + _ONES[o] if o else "")
+    if n < 1000:
+        h, r = divmod(n, 100)
+        return _ONES[h] + " hundred" + (" and " + num(r) if r else "")
+    return str(n)
+
+
+def ordinal(n: int) -> str:
+    if n in _ORD:
+        return _ORD[n]
+    if n < 20:
+        w = num(n)
+        return w + "th"
+    t, o = divmod(n, 10)
+    if o == 0:
+        return _TENS[t][:-1] + "ieth"
+    return _TENS[t] + "-" + ordinal(o)
+
+
+def clock(hour: int, minute: int, style: str = "24h") -> str:
+    if style == "12h":
+        suffix = "a.m." if hour < 12 else "p.m."
+        h = hour % 12 or 12
+        if minute == 0:
+            return "midnight" if hour == 0 else "noon" if hour == 12 else f"{num(h)} {suffix}"
+        mm = num(minute) if minute >= 10 else "oh " + num(minute)
+        return f"{num(h)} {mm} {suffix}"
+    # 24h, spoken the way it is usually read: "seven thirty", "nineteen fifteen", "twelve hundred"
+    if minute == 0:
+        if hour == 0:
+            return "midnight"
+        return f"{num(hour)} o'clock" if hour <= 12 else f"{num(hour)} hundred"
+    mm = num(minute) if minute >= 10 else "oh " + num(minute)
+    return f"{num(hour) if hour else 'zero'} {mm}"
+
+
+def spoken_time(dt: datetime, style: str = "24h") -> str:
+    return clock(dt.hour, dt.minute, style)
+
+
+def spoken_date(dt: datetime) -> str:
+    return f"{DAYS[dt.weekday()]}, {MONTHS[dt.month - 1]} the {ordinal(dt.day)}"
+
+
+def duration(minutes: int) -> str:
+    h, m = divmod(int(round(minutes)), 60)
+    parts = []
+    if h:
+        parts.append(f"{num(h)} hour{'s' if h != 1 else ''}")
+    if m:
+        parts.append(f"{num(m)} minute{'s' if m != 1 else ''}")
+    return " and ".join(parts) or "zero minutes"
+
+
+def part_of_day(dt: datetime) -> str:
+    h = dt.hour
+    if 5 <= h < 12:
+        return "morning"
+    if 12 <= h < 18:
+        return "afternoon"
+    if 18 <= h < 23:
+        return "evening"
+    return "night"
+
+
+_URL = re.compile(r"https?://\S+")
+_TAG = re.compile(r"<[^>]+>")
+_SPACE = re.compile(r"\s+")
+
+
+def clean(text: str) -> str:
+    """Strip markup and symbols that TTS reads badly."""
+    t = html.unescape(_TAG.sub(" ", text or ""))
+    t = _URL.sub("", t)
+    t = (t.replace("&", " and ").replace("%", " percent").replace("°C", " degrees")
+         .replace("°", " degrees").replace("|", ",").replace("–", ",").replace("—", ",")
+         .replace("’", "'").replace("‘", "'").replace("“", "\"").replace("”", "\""))
+    t = re.sub(r"[\[\]{}#*_~^]", "", t)
+    t = "".join(ch for ch in t if ch.isprintable() and ord(ch) < 0x2600)  # drop emoji
+    t = _SPACE.sub(" ", t).strip()
+    if t and t[-1] not in ".!?":
+        t += "."
+    return t
+
+
+class Phrases:
+    """Picks a random phrase for a key, avoiding the one used last time."""
+
+    def __init__(self, defaults: dict[str, list[str]], overrides: dict[str, list[str]], memory: dict):
+        self.table = {**defaults, **(overrides or {})}
+        self.memory = memory  # persisted: key -> last index
+
+    def pick(self, key: str, **fmt) -> str:
+        options = self.table.get(key) or [""]
+        idx = list(range(len(options)))
+        last = self.memory.get(key)
+        if len(idx) > 1 and last in idx:
+            idx.remove(last)
+        i = random.choice(idx)
+        self.memory[key] = i
+        try:
+            return options[i].format(**fmt)
+        except (KeyError, IndexError):
+            return options[i]
