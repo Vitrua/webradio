@@ -91,19 +91,52 @@ _TAG = re.compile(r"<[^>]+>")
 _SPACE = re.compile(r"\s+")
 
 
-def clean(text: str) -> str:
+_SYMBOLS = {
+    "en": {"&": " and ", "%": " percent", "°C": " degrees", "°": " degrees"},
+    "it": {"&": " e ", "%": " per cento", "°C": " gradi", "°": " gradi"},
+}
+
+
+def clean(text: str, lang: str = "en") -> str:
     """Strip markup and symbols that TTS reads badly."""
     t = html.unescape(_TAG.sub(" ", text or ""))
     t = _URL.sub("", t)
-    t = (t.replace("&", " and ").replace("%", " percent").replace("°C", " degrees")
-         .replace("°", " degrees").replace("|", ",").replace("–", ",").replace("—", ",")
-         .replace("’", "'").replace("‘", "'").replace("“", "\"").replace("”", "\""))
+    for a, b in _SYMBOLS.get(lang, _SYMBOLS["en"]).items():
+        t = t.replace(a, b)
+    t = (t.replace("|", ",").replace("–", ",").replace("—", ",").replace("«", "\"").replace("»", "\"")
+         .replace("\u2019", "'").replace("\u2018", "'").replace("“", "\"").replace("”", "\""))
     t = re.sub(r"[\[\]{}#*_~^]", "", t)
     t = "".join(ch for ch in t if ch.isprintable() and ord(ch) < 0x2600)  # drop emoji
     t = _SPACE.sub(" ", t).strip().rstrip(":;,").strip()
     if t and t[-1] not in ".!?":
         t += "."
     return t
+
+
+# A paragraph can ask for its own voice (e.g. Italian headlines inside an English segment).
+_MARK = "\x00"
+
+
+def with_voice(text: str, voice: str) -> str:
+    return f"{_MARK}{voice}{_MARK}{text}"
+
+
+def split_voice(paragraph: str) -> tuple[str | None, str]:
+    if paragraph.startswith(_MARK):
+        _, voice, text = paragraph.split(_MARK, 2)
+        return voice, text
+    return None, paragraph
+
+
+def voice_lang(voice: str) -> str:
+    """Kokoro voice names start with a language letter: a/b English, i Italian, e Spanish, f French..."""
+    return {"b": "en-gb", "i": "it", "e": "es", "f": "fr-fr", "p": "pt-br", "h": "hi"}.get(
+        voice.strip()[:1], "en-us")
+
+
+def plain(paragraphs: list[str]) -> str:
+    """Script text for the web page and logs."""
+    return "\n".join(split_voice(p)[1] for p in paragraphs)
 
 
 class Phrases:

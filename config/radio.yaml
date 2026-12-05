@@ -173,9 +173,11 @@ segments:
     items: [back_announce]
 
 # ─── News feeds ───────────────────────────────────────────────────────────────
-# A category is a list of feeds, or {topic, style, feeds} where:
-#   topic  how the voice names it ("Here are the latest {topic} headlines")
-#   style  which intro lines to use: local, country (or give the category its own news_intro_<name> phrases)
+# A category is a list of feeds, or {topic, style, feeds, fallback} where:
+#   topic     how the voice names it ("Here are the latest {topic} headlines")
+#   style     which intro lines to use: local, country (or give the category its own news_intro_<name> phrases)
+#   fallback  {min, voice, feeds}: if the feeds give fewer than `min` fresh headlines, the rest are taken
+#             from these feeds and read in `voice` (e.g. Italian papers read by an Italian voice)
 # A feed is an RSS/Atom URL, or a Google News search: google:Lugano, or
 # {google: "Treviso", days: 2, lang: it, country: IT} (days = how recent; lang/country = edition).
 # Headlines about the same story from different feeds are only read once.
@@ -183,7 +185,14 @@ segments:
 feeds:
   lugano:      { topic: Lugano, style: local, feeds: ["google:Lugano", "google:Ticino"] }
   zurich:      { topic: Zurich, style: local, feeds: ["google:Zurich"] }
-  treviso:     { topic: Treviso, style: local, feeds: [{ google: "Treviso", days: 3 }] }
+  treviso:
+    topic: Treviso
+    style: local
+    feeds: [{ google: "Treviso", days: 3 }]
+    fallback:                  # fewer than `min` English headlines -> read Italian ones with an Italian voice
+      min: 2
+      voice: "if_sara"         # Italian voices: if_sara, im_nicola
+      feeds: [{ google: "Treviso", lang: it, country: IT }]
   italy:       { topic: Italy, style: country, feeds: ["google:Italy"] }
   switzerland: { topic: Switzerland, style: country, feeds: ["google:Switzerland", "https://feeds.thelocal.com/rss/ch"] }
   vietnam:     { topic: Vietnam, style: country, feeds: ["google:Vietnam"] }
@@ -191,6 +200,10 @@ feeds:
   italian_sport:
     topic: Italian sport
     feeds: ["https://football-italia.net/feed/", "google:Serie A", { google: "Italy sport", days: 1 }]
+    fallback:
+      min: 3
+      voice: "im_nicola"
+      feeds: ["https://www.ansa.it/sito/notizie/sport/sport_rss.xml", { google: "Serie A", lang: it, country: IT }]
   anime:       ["https://www.animenewsnetwork.com/all/rss.xml?ann-edition=w", "https://myanimelist.net/rss/news.xml"]
   hololive:    { topic: hololive, feeds: [{ google: "hololive", days: 3 }] }
   pokemon:     { topic: Pokemon, feeds: [{ google: "Pokémon", days: 2 }] }

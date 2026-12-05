@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .segments import SegmentWriter, mark_seen
+from .speech import plain
 
 log = logging.getLogger("radio.playout")
 
@@ -254,7 +255,7 @@ class Planner:
         log.info("segment '%s' planned at %s (%.0fs)", rule["name"], self._local(start).strftime("%a %H:%M:%S"), dur)
         return self._add({"kind": "segment", "start": start, "end": start + dur, "file": path[0],
                           "title": rule.get("title") or rule["name"], "artist": self.cfg["station"]["name"],
-                          "slot": slot, "text": "\n".join(paragraphs)})
+                          "slot": slot, "text": plain(paragraphs)})
 
     async def render(self, rule: dict, paragraphs: list[str], jingles: dict | None = None) -> tuple[str, float]:
         vcfg = dict(self.cfg["voice"])
@@ -324,7 +325,7 @@ class Planner:
         if not paragraphs:
             raise ValueError("this segment has nothing to say right now (no fresh headlines?)")
         path, _ = await self.render(rule, paragraphs)
-        return path, "\n".join(paragraphs)
+        return path, plain(paragraphs)
 
     # ---- music selection -----------------------------------------------
     async def _pool(self, source: dict) -> list[dict]:

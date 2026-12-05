@@ -37,6 +37,7 @@ It works like ErsatzTV does for TV. The schedule always runs on the wall clock, 
 - **Clean transitions:** at a segment's time the song fades out and the voice starts, and the next song waits for it (`segment_timing: fade`). With `after_song`, the segment waits for the song to end instead. You can add an optional sting before segments and a music bed under the voice.
 - **Live football flashes** from ESPN's public scoreboards (free, no key, usually about a minute behind TV). Between matches it costs one small request per league every 30 minutes. While one of your teams plays, it makes one request every 30 s. The `matches` block adds today's games and results to any scheduled segment.
 - **Weather and sun data** from Open-Meteo (free, no key). Cities are configurable (Lugano and Zurich by default). After 17:00 it gives tomorrow's forecast, and after sunset tomorrow's sunrise.
+- **Italian fallback:** when the English sources have too little on a topic (Treviso, Italian sport), the voice says so and an Italian voice reads headlines from the Italian press. Any category can do this with `fallback:` in the config.
 - **News** from any RSS or Atom feed, or straight from a **Google News search** (`google:Treviso`). Headlines are never read twice, the same story from two sources is only read once, and dead feeds are skipped. Segments can air "sometimes" (`chance: 0.5`).
 - **The config hot-reloads:** save `config/radio.yaml` and everything not yet on air is re-planned within about 15 s.
 - **A web page** at `/` with play/stop, now playing, the script of the segment on air, what's coming up, and buttons to **preview any segment**.
@@ -98,6 +99,19 @@ Use the **Preview** buttons on the web page (or `docker compose exec radio pytho
 
 **Voices to try:** `af_heart` (warm, the default), `af_bella`, `af_nicole`, `am_michael`, `am_puck`, `am_fenrir`, and British `bf_emma`, `bm_george`, `bm_fable`. You can blend two, e.g. `af_heart:0.6+bf_emma:0.4`.
 
+## Importing your iTunes playlists into Navidrome
+
+`tools/itunes_to_navidrome.py` reads an iTunes export, finds each song in your Navidrome library by title, artist, album and length, and creates the same playlists there. File paths don't need to match, so it works even though iTunes is on Windows and Navidrome is on the server. It only needs Python.
+
+1. In iTunes: **File → Library → Export Library…** and save `Library.xml`. That contains every playlist. For a single playlist, use **File → Library → Export Playlist…** and save it as a text file.
+2. See what's in the export: `python tools/itunes_to_navidrome.py Library.xml --list`
+3. Do a test run, which creates nothing:
+   `python tools/itunes_to_navidrome.py Library.xml --playlist "Morning" --url https://<navidrome address> --user giacomo --dry-run`
+4. Run it again without `--dry-run` to create the playlist. Use `--all` for every playlist, and repeat `--playlist` to pick several. Running it again later updates the same playlists.
+5. Songs it can't find go to `<playlist> - missing.txt`. Add those files to the music folder, let Navidrome rescan, and run it again.
+
+The playlists are made public so the `radio` user can play them (`source: { playlist: "Morning" }`); `--private` skips that. If matches are too loose or too strict, change `--threshold` (default 0.78).
+
 ## Resource use (N100)
 
 | State | CPU | RAM |
@@ -129,5 +143,6 @@ Live football flashes are only produced while someone is listening. Back-announc
 | `radio/navidrome.py` | Subsonic API client |
 | `radio/web.py`, `radio/static/index.html` | stream endpoint with ICY titles, JSON API, player page |
 | `radio/config.py` | YAML loading, defaults, validation, hot reload |
+| `tools/itunes_to_navidrome.py` | recreates your iTunes playlists in Navidrome |
 
 The station is set up for **personal use** behind a password. Broadcasting commercial music publicly needs licences (in Italy, SIAE and SCF).

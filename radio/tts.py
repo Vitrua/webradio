@@ -13,6 +13,8 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from .speech import split_voice, voice_lang
+
 log = logging.getLogger("radio.tts")
 
 MODEL_URLS = {
@@ -80,15 +82,18 @@ class TTS:
 
     def render(self, paragraphs: list[str], out_path: str, vcfg: dict, jingles: dict) -> float:
         """Speak the paragraphs into a broadcast-ready WAV; returns its duration in seconds."""
-        voice = vcfg["voice"]
-        lang = "en-gb" if voice.strip()[:1] == "b" else "en-us"
         with self._lock:
             k = self._load(vcfg["model"], vcfg["voices"])
-            style = self._style(k, voice)
             t0 = time.time()
             chunks, sr = [], 24000
+            styles: dict[str, object] = {}
             for p in paragraphs:
-                samples, sr = k.create(p, voice=style, speed=float(vcfg.get("speed", 1.0)), lang=lang)
+                voice, text = split_voice(p)
+                voice = voice or vcfg["voice"]
+                if voice not in styles:
+                    styles[voice] = self._style(k, voice)
+                samples, sr = k.create(text, voice=styles[voice], speed=float(vcfg.get("speed", 1.0)),
+                                       lang=voice_lang(voice.split(":")[0].split("+")[0]))
                 chunks.append(samples.astype(np.float32))
                 chunks.append(np.zeros(int(sr * PARAGRAPH_PAUSE), dtype=np.float32))
             self._last_used = time.time()

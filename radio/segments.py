@@ -147,6 +147,17 @@ DEFAULT_PHRASES: dict[str, list[str]] = {
         "A wild news update appeared! Pokemon headlines.",
         "What's new in the world of Pokemon? Let's see.",
     ],
+    "news_fallback_more": [
+        "And from the Italian press:",
+        "There's more from {topic} in Italian:",
+        "Here's what the local papers are saying, in Italian:",
+    ],
+    "news_fallback_only": [
+        "Today's {topic} news comes straight from the Italian press.",
+        "Not much in English today, so here it is in Italian.",
+        "Let's hear it in Italian, from the local papers.",
+    ],
+    "news_next_it": ["Inoltre,", "Intanto,", "E ancora,", "Poi,", ""],
     "news_next": ["Also,", "Meanwhile,", "In other news,", "Next up,", "", "And,"],
     "news_last": ["And finally,", "Last one,", "One more,", "To wrap up,"],
     "news_outro": [
@@ -290,10 +301,17 @@ class SegmentWriter:
                     log.warning("segment '%s': unknown block type '%s'", rule["name"], kind)
             except Exception as e:
                 log.warning("segment '%s': block '%s' failed: %s", rule["name"], kind, e)
-        paragraphs = [speech.clean(p) for p in paragraphs if p and p.strip()]
+        paragraphs = [self._clean(p) for p in paragraphs if p and speech.split_voice(p)[1].strip()]
         if not content:
             return [], []
         return paragraphs, used_keys
+
+    @staticmethod
+    def _clean(p: str) -> str:
+        voice, text = speech.split_voice(p)
+        if voice is None:
+            return speech.clean(text)
+        return speech.with_voice(speech.clean(text, speech.voice_lang(voice)[:2]), voice)
 
     # ---- blocks --------------------------------------------------------
     def _cities(self, item) -> list:
@@ -354,15 +372,21 @@ class SegmentWriter:
         meta = self.cfg["feeds"][feed]
         topic = item.get("topic") or meta.get("topic") or feed.replace("_", " ")
         style = item.get("style") or meta.get("style")
-        seen = {**self.state.setdefault("seen_headlines", {}), **{k: 0 for k in getattr(self, "_used", [])}}
-        heads = await self.sources.headlines(meta["feeds"], int(item.get("count", 3)), seen,
-                                             float(item.get("max_age_hours", meta.get("max_age_hours", 24))),
-                                             avoid=getattr(self, "_used_titles", []))
-        self._used_titles = getattr(self, "_used_titles", []) + [h["title"] for h in heads]
-        if not heads:
+        count = int(item.get("count", 3))
+        max_age = float(item.get("max_age_hours", meta.get("max_age_hours", 24)))
+        heads = await self._headlines(meta["feeds"], count, max_age)
+
+        # Not enough in English? Fill up from the fallback feeds (e.g. Italian press) in their own voice.
+        fb = meta.get("fallback") or {}
+        extra = []
+        if fb.get("feeds") and len(heads) < int(fb.get("min", count)):
+            extra = await self._headlines(fb["feeds"], max(1, count - len(heads)),
+                                          float(fb.get("max_age_hours", max_age)))
+        if not heads and not extra:
             if item.get("say_if_empty", False):
                 return [P.pick("news_none", topic=topic, **ctx)], []
             return [], []
+
         intro_key = next((k for k in (f"news_intro_{feed}", f"news_intro_{style}") if k in P.table), "news_intro")
         out = [P.pick(intro_key, topic=topic, **ctx)]
         for i, h in enumerate(heads):
@@ -373,15 +397,30 @@ class SegmentWriter:
                     text += " " + summ.rstrip(".") + "."
             if i == 0:
                 prefix = ""
-            elif i == len(heads) - 1 and len(heads) > 2:
+            elif i == len(heads) - 1 and len(heads) > 2 and not extra:
                 prefix = P.pick("news_last")
             else:
                 prefix = P.pick("news_next")
             out.append(f"{prefix} {text}".strip())
+        if extra:
+            voice = fb.get("voice", "if_sara")
+            lang = speech.voice_lang(voice)[:2]
+            lead = P.pick("news_fallback_only" if not heads else "news_fallback_more", topic=topic, **ctx)
+            out.append(lead)
+            for i, h in enumerate(extra):
+                prefix = "" if i == 0 else P.pick(f"news_next_{lang}") if f"news_next_{lang}" in P.table else ""
+                out.append(speech.with_voice(f"{prefix} {speech.clean(h['title'], lang)}".strip(), voice))
         outro = P.pick("news_outro", topic=topic, **ctx)
         if outro:
             out.append(outro)
-        return out, [h["key"] for h in heads]
+        return out, [h["key"] for h in heads + extra]
+
+    async def _headlines(self, feeds: list, count: int, max_age: float) -> list[dict]:
+        seen = {**self.state.setdefault("seen_headlines", {}), **{k: 0 for k in getattr(self, "_used", [])}}
+        heads = await self.sources.headlines(feeds, count, seen, max_age, avoid=getattr(self, "_used_titles", []))
+        self._used_titles = getattr(self, "_used_titles", []) + [h["title"] for h in heads]
+        self._used = getattr(self, "_used", []) + [h["key"] for h in heads]
+        return heads
 
 
 def mark_seen(state: dict, keys: list[str]) -> None:
