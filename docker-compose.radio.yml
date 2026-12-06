@@ -25,6 +25,15 @@ services:
       # Personal use only: keep it behind a password. Generate with
       #   htpasswd -nB yourname     (then double every $ -> $$ in this file)
       - "traefik.http.middlewares.radio-auth.basicauth.users=${RADIO_BASIC_AUTH}"
+      # Private stream link for apps that can't log in (Symfonium, VLC on Android, smart speakers):
+      #   https://radio.vitrua.top/stream.mp3?key=<RADIO_STREAM_KEY>
+      # Only the stream is reachable this way; the page and the API still ask for the password.
+      - "traefik.http.routers.radio-key.rule=Host(`radio.vitrua.top`) && Path(`/stream.mp3`) && Query(`key`, `${RADIO_STREAM_KEY:?set RADIO_STREAM_KEY in .env}`)"
+      - "traefik.http.routers.radio-key.priority=1000"
+      - "traefik.http.routers.radio-key.entrypoints=websecure"
+      - "traefik.http.routers.radio-key.tls.certresolver=myresolver"
+      - "traefik.http.routers.radio-key.service=radio"
+      - "traefik.http.routers.radio.service=radio"
     networks:
       - traefik-public-music       # the network Navidrome is on, so http://navidrome:4533 resolves
     deploy:

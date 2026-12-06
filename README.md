@@ -75,7 +75,8 @@ It works like ErsatzTV does for TV. The schedule always runs on the wall clock, 
    docker compose exec radio python -m radio check # tests Navidrome, playlists, weather and every feed
    ```
 
-7. **Listen** at https://radio.vitrua.top, or open `https://giacomo:password@radio.vitrua.top/stream.mp3` in VLC or a phone radio app.
+7. **Phone apps** (Symfonium, Android players, smart speakers) can't show a login box. Use the private link instead: `https://radio.vitrua.top/stream.mp3?key=<RADIO_STREAM_KEY>`. Only the stream is reachable with the key, and changing the key in `.env` locks out every old link.
+8. **Listen** at https://radio.vitrua.top, or open `https://giacomo:password@radio.vitrua.top/stream.mp3` in VLC or a phone radio app.
 
 ## Configuring
 
