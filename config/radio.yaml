@@ -27,7 +27,7 @@ voice:
   # Blends work too: "af_heart:0.6+bf_emma:0.4". Full list: /api/voices
   voice: "af_heart"
   speed: 1.0
-  loudness: -16                # LUFS of spoken segments; raise towards -14 if voice sounds quieter than music
+  loudness: -14.5              # LUFS of the voice (music and jingles are about -16); higher = louder voice
   keep_loaded_seconds: 120     # free the voice model's memory after this much idle time
 
 units:
@@ -247,7 +247,7 @@ segments:
     every_songs: 3
     when_idle: skip            # don't spend CPU on these when nobody is listening
     sting: "auto:upnext"
-    talk_over: 15              # the next song starts softly under the last 15 seconds of the announcement
+    talk_over: 7               # the next song starts softly under the last 7 seconds of the announcement
     items: [{ back_announce: null, chance: 0.5 }, { coming_up: null, count: 3 }]
 
   - name: Kugo arrival          # checks between songs; speaks only when Kugo has just reached a city

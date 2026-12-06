@@ -106,6 +106,9 @@ class TTS:
         return sf.info(out_path).duration
 
 
+STING_LOUDNESS = -16.0  # the jingles stay where they are when the voice is made louder or softer
+
+
 def _master(voice_wav: str, out_path: str, vcfg: dict, jingles: dict, voice_seconds: float) -> None:
     """Loudness-normalise the voice, optionally put a music bed under it and a sting before it."""
     target = float(vcfg.get("loudness", -16))
@@ -130,7 +133,7 @@ def _master(voice_wav: str, out_path: str, vcfg: dict, jingles: dict, voice_seco
         n += 1
     if sting:
         cmd += ["-i", sting]
-        graph.append(f"[{n}:a]{fmt},loudnorm=I={target}:TP=-1.5[s]")
+        graph.append(f"[{n}:a]{fmt},loudnorm=I={STING_LOUDNESS}:TP=-1.5[s]")  # jingles keep their level
         graph.append(f"[s][{last}]concat=n=2:v=0:a=1[out]")
         last = "out"
     cmd += ["-filter_complex", ";".join(graph), "-map", f"[{last}]",

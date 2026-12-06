@@ -34,6 +34,21 @@
   #pv { margin-top:12px; }
   #pv audio { width:100%; margin-top:8px; }
   .err { color:#ff8b8b; font-size:13px; }
+  .vol { display:flex; align-items:center; gap:10px; margin-top:14px; color:var(--muted); }
+  .vol button { background:none; border:0; color:var(--muted); font-size:18px; cursor:pointer; width:28px; padding:0; }
+  .vol input { flex:1; accent-color:var(--accent); }
+  .vol output { width:38px; text-align:right; font-size:12px; font-variant-numeric:tabular-nums; }
+  .sched-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
+  .sched-head h2 { margin:0; }
+  .tabs button { background:transparent; color:var(--muted); border:1px solid var(--line); border-radius:8px; padding:4px 10px; cursor:pointer; font-size:12px; }
+  .tabs button[aria-pressed="true"] { color:var(--text); border-color:var(--accent); }
+  #sched { max-height:430px; overflow-y:auto; }
+  #sched li.music { color:var(--muted); }
+  #sched li.past { opacity:.45; }
+  #sched li.now { background:linear-gradient(90deg, rgba(255,122,89,.14), transparent); border-radius:6px; }
+  .tag { font-size:11px; border:1px solid var(--line); border-radius:6px; padding:0 5px; margin-left:6px; color:var(--muted); white-space:nowrap; }
+  .tag.ontime { border-color:var(--accent); color:var(--accent); }
+  .between { font-size:12px; color:var(--muted); margin-top:10px; }
   .url { font-size:12px; color:var(--muted); word-break:break-all; margin-top:10px; }
 </style>
 </head>
@@ -53,6 +68,11 @@
         <div class="bar"><i id="progress"></i></div>
       </div>
     </div>
+    <div class="vol">
+      <button id="mute" aria-label="Mute">🔊</button>
+      <input type="range" id="volume" min="0" max="100" value="80" aria-label="Volume">
+      <output id="volout">80%</output>
+    </div>
     <div class="script" id="script"></div>
     <div class="err" id="err"></div>
     <div class="url">Stream URL for any player: <span id="url"></span></div>
@@ -62,6 +82,14 @@
   <section class="card" id="matchcard" style="display:none"><h2>Football</h2><ol id="matches"></ol></section>
   <section class="card"><h2>Coming up</h2><ol id="next"></ol></section>
   <section class="card"><h2>Recently played</h2><ol id="hist"></ol></section>
+  <section class="card">
+    <div class="sched-head">
+      <h2 id="schedtitle">Today on the radio</h2>
+      <div class="tabs"><button data-day="0" aria-pressed="true">Today</button> <button data-day="1" aria-pressed="false">Tomorrow</button></div>
+    </div>
+    <ol id="sched"></ol>
+    <div class="between" id="between"></div>
+  </section>
 
   <section class="card">
     <h2>Preview a segment</h2>
@@ -83,7 +111,7 @@ $("play").onclick = () => {
   $("play").setAttribute("aria-label", playing ? "Stop" : "Play");
 };
 
-const hhmm = t => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+const hhmm = t => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hourCycle: "h23"});
 const esc = s => (s || "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const row = i => `<li><time>${hhmm(i.start)}</time><span>${i.kind === "segment"
   ? `<span class="seg">🎙 ${esc(i.title)}</span>` : `${esc(i.title)} <span class="np-artist">· ${esc(i.artist)}</span>`}</span></li>`;
@@ -106,7 +134,7 @@ async function refresh() {
     const ms = state.matches || [];
     $("matchcard").style.display = ms.length ? "block" : "none";
     $("matches").innerHTML = ms.map(m => {
-      const when = new Date(m.start * 1000).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"});
+      const when = new Date(m.start * 1000).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23"});
       const score = m.state === "pre" ? "vs" : `<b>${esc(m.home_score)} – ${esc(m.away_score)}</b>`;
       const st = m.state === "in" ? `<span class="seg">● ${esc(m.detail)}</span>` : m.state === "post" ? esc(m.detail) : "";
       return `<li><time style="width:84px">${when}</time><span>${esc(m.home)} ${score} ${esc(m.away)} <span class="np-artist">· ${esc(m.competition)}</span> ${st}</span></li>`;
@@ -143,8 +171,68 @@ async function preview(name, btn) {
   btn.disabled = false;
 }
 
-refresh();
+// ---- volume (remembered in this browser) ----
+const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+                set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+let lastVol = 80;
+function setVolume(v, save = true) {
+  v = Math.max(0, Math.min(100, Math.round(v)));
+  audio.volume = v / 100;
+  $("volume").value = v;
+  $("volout").textContent = v + "%";
+  $("mute").textContent = v === 0 ? "🔇" : v < 40 ? "🔉" : "🔊";
+  $("mute").setAttribute("aria-label", v === 0 ? "Unmute" : "Mute");
+  if (v > 0) lastVol = v;
+  if (save) store.set("radio-volume", v);
+}
+$("volume").oninput = e => setVolume(+e.target.value);
+$("mute").onclick = () => setVolume(audio.volume > 0 ? 0 : lastVol);
+setVolume(+(store.get("radio-volume") ?? 80), false);
+
+// ---- the day's programme ----
+let schedDay = 0, sched = null;
+const two = n => String(n).padStart(2, "0");
+const clock = m => `${two(Math.floor(m / 60) % 24)}:${two(m % 60)}`;
+async function loadSchedule() {
+  try {
+    sched = await (await fetch("api/schedule?day=" + schedDay, {cache: "no-store"})).json();
+    drawSchedule(true);
+  } catch (e) { $("sched").innerHTML = "<li>Can't load the schedule.</li>"; }
+}
+function drawSchedule(scroll) {
+  if (!sched) return;
+  $("schedtitle").textContent = schedDay === 0 ? "Today on the radio" : sched.weekday + " on the radio";
+  // the station's own clock, from the server
+  const now = state ? new Date((state.server_time + (Date.now() / 1000 - state.fetched)) * 1000) : new Date();
+  const nowMin = schedDay === 0 ? now.getHours() * 60 + now.getMinutes() : -1;
+  const rows = sched.rows;
+  // the row "on now": the last one that has started
+  let cur = -1;
+  rows.forEach((r, i) => { if (r.minute <= nowMin) cur = i; });
+  $("sched").innerHTML = rows.map((r, i) => {
+    const cls = [r.kind, i === cur ? "now" : (schedDay === 0 && i < cur ? "past" : "")].join(" ");
+    const what = r.kind === "music"
+      ? `♪ Music · ${esc(r.name)} <span class="np-artist">until ${clock(r.until)}</span>`
+      : `<span class="seg">🎙 ${esc(r.name)}</span>${r.on_time ? '<span class="tag ontime">on time</span>' : ""}${r.sometimes ? '<span class="tag">sometimes</span>' : ""}`;
+    return `<li class="${cls}"><time>${clock(r.minute)}</time><span>${what}</span></li>`;
+  }).join("");
+  const b = sched.between_songs.map(x => x.every === 1 ? `${esc(x.name)} (between songs, when there's something new)`
+                                                        : `${esc(x.name)} every ${x.every} songs`);
+  $("between").textContent = b.length ? "Between songs: " + b.join(" · ") + ". Segments wait for the song to end unless marked “on time”." : "";
+  if (scroll && cur >= 0) {
+    const li = $("sched").children[cur];
+    $("sched").scrollTop = li.offsetTop - $("sched").offsetTop - 60;
+  }
+}
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+  schedDay = +b.dataset.day;
+  document.querySelectorAll(".tabs button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  loadSchedule();
+});
+
+refresh().then(loadSchedule);
 setInterval(refresh, 15000);
+setInterval(() => drawSchedule(false), 60000);
 setInterval(tick, 1000);
 </script>
 </body>

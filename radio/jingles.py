@@ -1,7 +1,7 @@
 """Original jingles, composed and synthesized on first use (no samples, no licences needed).
 
   auto:news        ~4.5 s  warm electric-piano phrase over D - G - A - D, before news / weather segments
-  auto:upnext      ~2.6 s  soft low chime, before "coming up" announcements
+  auto:upnext      ~3.4 s  neo-soul groove (drums, walking bass, warm chord), before "coming up"
   auto:sports      ~2.5 s  punchy brass stabs and drums, before live football flashes
   auto:station_id  ~5.5 s  riser, big chord and bells, with the station name spoken over it
   auto:pokemon     ~3 s    8-bit chiptune fanfare (pulse lead, triangle bass, noise drums)
@@ -31,7 +31,7 @@ import soundfile as sf
 log = logging.getLogger("radio.jingles")
 SR = 44100
 NAMES = ("news", "upnext", "sports", "station_id", "pokemon", "anime", "popculture", "holo", "kugo")
-VERSIONS = {"news": 2, "upnext": 2}  # bump when a design changes, so the new one is composed
+VERSIONS = {"news": 2, "upnext": 3}  # bump when a design changes, so the new one is composed
 
 
 def audio_seconds(path: str) -> float:
@@ -234,13 +234,37 @@ def _news():
     return m.buf, 0
 
 
+def hat(seed: int = 5, decay: float = 0.03) -> np.ndarray:
+    """Closed hi-hat: very short, bright noise."""
+    n = int(0.12 * SR)
+    noise = np.diff(np.random.default_rng(seed).standard_normal(n + 1))
+    return noise * np.exp(-np.arange(n) / SR / decay) * 0.12
+
+
 def _upnext():
-    """~2.6 s soft chime: three low electric-piano notes over a quiet D chord."""
-    m = Mix(2.8)
-    m.add(pad([50, 54, 57], 2.6, 0.25, 1.6), 0.0, 0.5)
-    m.add(bass(hz(38), 2.0), 0.0, 0.45)
-    for i, note in enumerate([57, 62, 66, 64]):
-        m.add(epiano(hz(note), 1.9), 0.22 * i if i < 3 else 0.9, 0.75 if i < 3 else 0.5, pan=-0.3 + 0.2 * i)
+    """~3.4 s neo-soul groove: drums, a walking bass line, warm Dm9 stabs, landing on a held chord."""
+    m = Mix(3.6)
+    s16 = 60 / 110 / 4  # sixteenth note at 110 bpm
+    for step in range(0, 16, 2):  # hats on the eighths, accents on the offbeats
+        m.add(hat(seed=step), step * s16, 0.6 if step % 4 else 0.35, pan=0.25)
+    for step in (0, 10):
+        m.add(kick(0.35), step * s16, 0.85)
+    for step in (4, 12):
+        m.add(clap(seed=step), step * s16, 0.55, pan=-0.1)
+        m.add(snare(0.15, seed=step), step * s16, 0.3)
+    for step, note, length in [(0, 38, 2), (3, 38, 1), (6, 41, 2), (8, 43, 2), (10, 45, 3), (14, 48, 1), (15, 49, 1)]:
+        m.add(bass(hz(note), length * s16 + 0.05), step * s16, 0.8)
+    stab = [53, 57, 60, 64]  # Dm9 without the root: F A C E
+    for step in (2, 7):
+        for k, n in enumerate(stab):
+            m.add(epiano(hz(n), 0.35)[: int(0.3 * SR)], step * s16 + 0.004 * k, 0.32, pan=-0.2 + 0.13 * k)
+    land = 16 * s16  # the last downbeat: held chord, a deep bass note and a kick
+    m.add(kick(0.5), land, 0.9)
+    m.add(bass(hz(38), 1.1), land, 0.9)
+    m.add(pad([50, 57, 60, 64, 69], 1.3, 0.02, 0.9), land, 0.7)
+    for k, n in enumerate(stab + [69]):
+        m.add(epiano(hz(n), 1.2), land + 0.006 * k, 0.3, pan=-0.25 + 0.12 * k)
+    m.add(hat(seed=40, decay=0.12), land, 0.5, pan=0.25)
     return m.buf, 0
 
 
