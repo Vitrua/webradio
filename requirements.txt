@@ -6,3 +6,4 @@ onnxruntime==1.29.0
 numpy==2.5.3
 soundfile==0.14.0
 tzdata
+icalendar==7.3.2

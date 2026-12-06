@@ -12,12 +12,14 @@ import logging
 import os
 import random
 import secrets
+import shutil
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from .segments import SegmentWriter, mark_seen
 from .speech import plain
+from .jingles import Jingles, audio_seconds
 
 log = logging.getLogger("radio.playout")
 
@@ -32,6 +34,7 @@ class Planner:
         self.state_file = self.data / "state.json"
         self.state = self._load_state()
         self.writer = SegmentWriter(cfg, sources, self.state)
+        self.jingles = Jingles(cfg, tts, self.data / "jingles")
         self._songs: dict[str, dict] = {}
         self._lock = asyncio.Lock()
         self.last_error = ""
@@ -43,8 +46,9 @@ class Planner:
         except (FileNotFoundError, json.JSONDecodeError):
             st = {}
         for k, v in {"items": [], "fired": {}, "recent_songs": [], "recent_artists": [],
-                     "bags": {}, "counters": {}, "pending": None}.items():
+                     "bags": {}, "counters": {}, "queue": []}.items():
             st.setdefault(k, v)
+        st.pop("pending", None)  # older state files
         return st
 
     def save(self) -> None:
@@ -108,7 +112,7 @@ class Planner:
                 if it.get("slot"):
                     self.state["fired"].pop(it["slot"], None)
                 self._delete_file(it)
-            self.state["pending"] = None
+            self.state["queue"] = []
             # look for the dropped segments' times again, plus anything after what stays
             kept_end = self.items[-1]["end"] if self.items else None
             slot_times = [it["slot_time"] for it in dropped if it.get("slot_time")]
@@ -127,7 +131,7 @@ class Planner:
 
     def _delete_file(self, it: dict) -> None:
         f = it.get("file")
-        if it["kind"] == "segment" and f:
+        if it["kind"] == "segment" and f and not it.get("keep_file"):
             try:
                 os.remove(f)
             except FileNotFoundError:
@@ -159,13 +163,13 @@ class Planner:
             T = slots[0][1]
             prev = self._last_song()
             if T <= cursor:  # its time already came during a segment: speak now, song after
-                self.state["pending"] = song
+                self.state["queue"].insert(0, song)
                 seg_start = cursor
             elif tr["segment_timing"] == "fade" and T - cursor >= float(tr["min_song_seconds"]):
                 self._add_song(song, cursor, T, fade=float(tr["fade_out_seconds"]))
                 seg_start, prev = T, song
             elif tr["segment_timing"] == "fade":
-                self.state["pending"] = song  # too little time to start it; play it after the segment
+                self.state["queue"].insert(0, song)  # too little time to start it; play it after the segment
                 seg_start = cursor
             else:
                 self._add_song(song, cursor, end)
@@ -199,12 +203,16 @@ class Planner:
                 continue
             if random.random() > float(rule.get("chance", 1.0)):
                 continue
-            nxt = None
-            if any(i["type"] == "back_announce" for i in rule["_items"]):
-                blk = self.cfg.block_for(local.weekday(), local.hour * 60 + local.minute)
-                nxt = await self._take_song(blk["source"])
-                self.state["pending"] = nxt
-            seg = await self._segment(rule, t, t, None, prev_song=song, next_song=nxt)
+            upcoming, next_seg = [], None
+            kinds = {i["type"] for i in rule["_items"]}
+            if kinds & {"back_announce", "coming_up"}:
+                count = max([int(i.get("count", 3)) for i in rule["_items"] if i["type"] == "coming_up"] or [1])
+                upcoming = await self._upcoming(t, count)
+                if "coming_up" in kinds:
+                    next_seg = self._next_scheduled(t, upcoming)
+            seg = await self._segment(rule, t, t, None, prev_song=song,
+                                      next_song=upcoming[0] if upcoming else None,
+                                      upcoming=upcoming, next_segment=next_seg)
             if seg:
                 return seg["end"] + float(self.cfg["transitions"]["gap_seconds"])
         return t
@@ -240,9 +248,20 @@ class Planner:
         return [(rule, t, key) for idx, t, key, rule in sorted(found) if t == first]
 
     async def _segment(self, rule: dict, start: float, when: float, slot: str | None,
-                       prev_song=None, next_song=None) -> dict | None:
+                       prev_song=None, next_song=None, upcoming=None, next_segment=None) -> dict | None:
+        if rule.get("file") and not rule["_items"]:  # a plain audio file, e.g. a station ID jingle
+            try:
+                path = await asyncio.to_thread(self.jingles.resolve, rule["file"])
+                dur = audio_seconds(path)
+            except Exception as e:
+                log.error("segment '%s': %s", rule["name"], e)
+                return None
+            return self._add({"kind": "segment", "start": start, "end": start + dur, "file": path,
+                              "keep_file": True, "title": rule.get("title") or rule["name"],
+                              "artist": self.cfg["station"]["name"], "slot": slot, "text": ""})
         try:
-            paragraphs, keys = await self.writer.write(rule, self._local(when), prev_song, next_song)
+            paragraphs, keys = await self.writer.write(rule, self._local(when), prev_song, next_song,
+                                                       upcoming=upcoming, next_segment=next_segment)
             if not paragraphs:
                 log.info("segment '%s' had nothing to say, skipped", rule["name"])
                 return None
@@ -262,9 +281,16 @@ class Planner:
         for k in ("voice", "speed"):
             if rule.get(k):
                 vcfg[k] = rule[k]
+        if jingles is None:
+            jingles = dict(self.cfg["jingles"])
+            if "sting" in rule:
+                jingles["sting"] = rule["sting"] or ""
+        jingles = dict(jingles)
+        for k in ("sting", "bed"):
+            if jingles.get(k):
+                jingles[k] = await asyncio.to_thread(self.jingles.resolve, jingles[k])
         out = str(self.data / "segments" / f"{secrets.token_hex(6)}.wav")
-        dur = await asyncio.to_thread(self.tts.render, paragraphs, out, vcfg,
-                                      self.cfg["jingles"] if jingles is None else jingles)
+        dur = await asyncio.to_thread(self.tts.render, paragraphs, out, vcfg, jingles)
         return out, dur
 
     # ---- live interruptions --------------------------------------------
@@ -320,8 +346,16 @@ class Planner:
         rule = next((r for r in self.cfg["segments"] if r["name"] == name), None)
         if rule is None:
             raise KeyError(name)
-        last = self._last_song() or {"title": "Example Song", "artist": "Example Artist"}
-        paragraphs, _ = await self.writer.write(rule, self._local(time.time()), last, last)
+        last = self._last_song() or {"title": "Example Song", "artist": "Example Artist", "duration": 200}
+        if rule.get("file") and not rule["_items"]:
+            src = await asyncio.to_thread(self.jingles.resolve, rule["file"])
+            out = self.data / "segments" / f"{secrets.token_hex(6)}.wav"
+            await asyncio.to_thread(shutil.copyfile, src, out)  # previews get cleaned up; the jingle stays
+            return str(out), "(audio file)"
+        upcoming = list(self.state["queue"][:3]) or [last, last, last]
+        paragraphs, _ = await self.writer.write(rule, self._local(time.time()), last, upcoming[0],
+                                                upcoming=upcoming,
+                                                next_segment=self._next_scheduled(time.time(), upcoming))
         if not paragraphs:
             raise ValueError("this segment has nothing to say right now (no fresh headlines?)")
         path, _ = await self.render(rule, paragraphs)
@@ -348,10 +382,43 @@ class Planner:
         return songs
 
     async def _take_song(self, source: dict) -> dict:
-        pending = self.state.get("pending")
-        if pending:
-            self.state["pending"] = None
-            return pending
+        """Next song: from the queue of already-announced songs if any, otherwise a fresh pick."""
+        if self.state["queue"]:
+            return self.state["queue"].pop(0)
+        return await self._pick(source)
+
+    async def _upcoming(self, t: float, n: int) -> list[dict]:
+        """Decide the next n songs now (each from the programming block it will play in) so they can be announced."""
+        q = self.state["queue"]
+        tt = t + sum(s["duration"] for s in q)
+        while len(q) < n:
+            local = self._local(tt)
+            blk = self.cfg.block_for(local.weekday(), local.hour * 60 + local.minute)
+            s = await self._pick(blk["source"])
+            q.append(s)
+            tt += s["duration"]
+        return q[:n]
+
+    def _next_scheduled(self, t: float, songs: list[dict]) -> dict | None:
+        """The next clock-scheduled segment if it comes during these songs: which, when, after how many songs."""
+        if not songs:
+            return None
+        starts, tt = [], t
+        for s in songs:
+            starts.append(tt)
+            tt += s["duration"]
+        slots = self._slots_between(t, tt)
+        if not slots:
+            return None
+        rule, when, _ = slots[0]
+        if float(rule.get("chance", 1.0)) < 1.0:  # might not air: don't promise it
+            return None
+        i = max(k for k, st in enumerate(starts) if st <= when)
+        tr = self.cfg["transitions"]
+        before = i + 1 if tr["segment_timing"] == "after_song" else i
+        return {"rule": rule, "time": when, "songs_before": before}
+
+    async def _pick(self, source: dict) -> dict:
         key = json.dumps(source, sort_keys=True)
         bags = self.state["bags"]
         rot = self.cfg["rotation"]

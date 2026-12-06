@@ -158,3 +158,15 @@ class Phrases:
             return options[i].format(**fmt)
         except (KeyError, IndexError):
             return options[i]
+
+
+_SONG_JUNK = re.compile(r"\s*[\(\[][^\)\]]*\b(remaster(ed)?|version|edit|mix|mono|stereo|explicit|clean|bonus|"
+                        r"feat\.?|ft\.?|featuring|deluxe|single|official|audio|video|tv size)\b[^\)\]]*[\)\]]", re.I)
+_SONG_DASH = re.compile(r"\s+-\s+(\d{4}\s+)?remaster(ed)?.*$", re.I)
+
+
+def song_title(title: str) -> str:
+    """'Bohemian Rhapsody (Remastered 2011)' -> 'Bohemian Rhapsody', for speaking."""
+    t = _SONG_JUNK.sub("", title or "")
+    t = _SONG_DASH.sub("", t)
+    return t.strip() or (title or "").strip()

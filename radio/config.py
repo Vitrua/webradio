@@ -55,8 +55,9 @@ DEFAULTS: dict = {
         "min_song_seconds": 45,
         "gap_seconds": 0.4,
     },
-    "jingles": {"sting": "", "bed": "", "bed_volume": 0.12},
+    "jingles": {"sting": "auto:news", "bed": "", "bed_volume": 0.12, "station_id_text": ""},
     "segments": [],
+    "calendar": {},
     "feeds": {},
     "phrases": {},
 }
@@ -85,6 +86,24 @@ def _hhmm(value) -> int:
         return value // 60 if value >= 24 * 60 else value
     h, m = str(value).strip().split(":")
     return int(h) * 60 + int(m)
+
+
+def _expand_at(at) -> list[int]:
+    """at: ["07:00", "12:30"], or {from: "05:00", to: "09:30", every: 45}, or a list mixing both."""
+    if at is None:
+        return []
+    if isinstance(at, (str, int, dict)):
+        at = [at]
+    out: list[int] = []
+    for a in at:
+        if isinstance(a, dict):
+            start, end, step = _hhmm(a["from"]), _hhmm(a["to"]), int(a.get("every", 60))
+            if step <= 0 or end < start:
+                raise ValueError(f"bad time range {a}")
+            out += list(range(start, end + 1, step))
+        else:
+            out.append(_hhmm(a))
+    return sorted(set(out))
 
 
 def _normalize_items(items) -> list[dict]:
@@ -171,7 +190,9 @@ class Config:
         for i, s in enumerate(d["segments"]):
             s.setdefault("name", f"segment{i + 1}")
             s["_items"] = _normalize_items(s.get("items"))
-            s["_at"] = [_hhmm(t) for t in (s.get("at") or [])]
+            s["_at"] = _expand_at(s.get("at"))
+            if not s["_items"] and not s.get("file"):
+                raise ValueError(f"segment '{s['name']}' needs 'items' (things to say) or 'file' (an audio file)")
             if not s["_at"] and not s.get("every_songs"):
                 raise ValueError(f"segment '{s['name']}' needs 'at' times or 'every_songs'")
             days = s.get("days", "all")

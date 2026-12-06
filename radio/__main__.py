@@ -12,12 +12,13 @@ import logging
 import os
 import shutil
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from aiohttp import web
 
 from .config import Config
 from .navidrome import Navidrome
+from .personal import Personal
 from .playout import Planner
 from .sources import Sources, feed_url
 from .sports import Sports
@@ -42,6 +43,7 @@ async def run() -> None:
     broadcaster = Broadcaster(planner, cfg)
     sports = Sports(cfg, planner, lambda: bool(broadcaster.listeners))
     planner.writer.sports = sports
+    planner.writer.personal = Personal(cfg)
 
     app = build_app(cfg, planner, broadcaster, tts, sports)
     runner = web.AppRunner(app, access_log=None)
@@ -55,6 +57,16 @@ async def run() -> None:
         await asyncio.to_thread(ensure_models, cfg["voice"]["model"], cfg["voice"]["voices"])
     except Exception as e:
         log.error("voice model download failed (segments will be skipped): %s", e)
+
+    async def prepare_jingles():
+        wanted = {cfg["jingles"].get("sting"), (cfg.data.get("sports") or {}).get("sting", "auto:sports")}
+        wanted |= {r.get("sting") for r in cfg["segments"]} | {r.get("file") for r in cfg["segments"]}
+        for j in sorted(w for w in wanted if w and str(w).startswith("auto:")):
+            try:
+                await asyncio.to_thread(planner.jingles.resolve, j)
+            except Exception as e:
+                log.warning("jingle %s: %s", j, e)
+    asyncio.create_task(prepare_jingles())
 
     try:
         await nav.ping()
@@ -123,6 +135,21 @@ async def check() -> None:
         if not sp.matches:
             print("  no matches for your teams today or tomorrow")
         await sp.close()
+    if cfg.data.get("calendar", {}).get("ics"):
+        personal = Personal(cfg)
+        today = datetime.now(cfg.tz).date()
+        try:
+            evs = await personal.events()
+            print(f"calendar: OK, {len(evs)} events in {cfg['calendar']['ics']}")
+            for e in await personal.on_day(today, types=("event", "moon")):
+                when = "all day" if e["all_day"] else f"{e['start']:%H:%M}"
+                print(f"  today {when}: {e['title']}  [{e['category'] or 'no category'}]")
+            for d in (0, 1):
+                for e in await personal.on_day(today + timedelta(days=d), types=("birthday",)):
+                    print(f"  {'today' if d == 0 else 'tomorrow'} birthday/anniversary: {e['title']}")
+        except Exception as e:
+            print(f"calendar: ERROR {e}")
+        await personal.close()
     for cat, meta in cfg["feeds"].items():
         for f in meta["feeds"]:
             url = feed_url(f)

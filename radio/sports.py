@@ -255,7 +255,7 @@ class Sports:
         paragraphs = [P.pick("sport_flash_intro", **ctx)] + lines
         paragraphs = [speech.clean(p) for p in paragraphs if p]
         await self.planner.insert_flash(paragraphs, voice=self.scfg.get("voice"),
-                                        sting=self.scfg.get("sting", ""),
+                                        sting=self.scfg.get("sting", "auto:sports"),
                                         title=f"⚽ {ctx['home']} v {ctx['away']}")
 
     def _ctx(self, m: dict) -> dict:

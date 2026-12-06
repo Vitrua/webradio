@@ -34,8 +34,11 @@ It works like ErsatzTV does for TV. The schedule always runs on the wall clock, 
 - **Programming by day group** (weekday / weekend, or your own groups and single days). Each time block plays a Navidrome playlist (smart playlists work), several playlists, a genre, your starred songs or the whole library shuffled. It avoids repeating songs and artists too soon.
 - **Spoken segments** at clock times or every N songs, built from blocks: `greeting`, `time`, `station_id`, `weather`, `sun`, `news:<feed>`, `text:"…"`, `back_announce`.
 - **Lots of variety:** every line is drawn at random from a phrase pool and never repeats twice in a row. You can override any pool in the config. Each segment can use its own voice (anime news in one voice, games news in another).
+- **"Coming up" announcements:** every 3 songs the voice names the next three by title and artist. When a news or weather block comes first, it says so instead ("One more song before the anime news: Gurenge by LiSA."). Dozens of sentence patterns keep it from sounding repetitive.
+- **Original jingles,** composed by the radio itself on first start, so there's nothing to license. There's a news sting, an "up next" chime, a sports sting, and a station ID that speaks the station name over a short musical hit. Swap any of them for your own MP3 in `config/radio.yaml`.
 - **Clean transitions:** at a segment's time the song fades out and the voice starts, and the next song waits for it (`segment_timing: fade`). With `after_song`, the segment waits for the song to end instead. You can add an optional sting before segments and a music bed under the voice.
 - **Live football flashes** from ESPN's public scoreboards (free, no key, usually about a minute behind TV). Between matches it costs one small request per league every 30 minutes. While one of your teams plays, it makes one request every 30 s. The `matches` block adds today's games and results to any scheduled segment.
+- **Your day:** in the morning it reads today's calendar events (training, appointments, all-day events, the moon phase) and the birthdays and anniversaries of today and tomorrow. In the evening it reminds you of tomorrow's birthdays.
 - **Weather and sun data** from Open-Meteo (free, no key). Cities are configurable (Lugano and Zurich by default). After 17:00 it gives tomorrow's forecast, and after sunset tomorrow's sunrise.
 - **Italian fallback:** when the English sources have too little on a topic (Treviso, Italian sport), the voice says so and an Italian voice reads headlines from the Italian press. Any category can do this with `fallback:` in the config.
 - **News** from any RSS or Atom feed, or straight from a **Google News search** (`google:Treviso`). Headlines are never read twice, the same story from two sources is only read once, and dead feeds are skipped. Segments can air "sometimes" (`chance: 0.5`).
@@ -100,6 +103,14 @@ Use the **Preview** buttons on the web page (or `docker compose exec radio pytho
 
 **Voices to try:** `af_heart` (warm, the default), `af_bella`, `af_nicole`, `am_michael`, `am_puck`, `am_fenrir`, and British `bf_emma`, `bm_george`, `bm_fable`. You can blend two, e.g. `af_heart:0.6+bf_emma:0.4`.
 
+## Your calendar
+
+Calendar events and birthdays need no new Google setup. The radio reads the `calendar.ics` that your MagicMirror sync script already writes. Each title starts with its calendar's emoji, which `calendar.categories` in `radio.yaml` maps to training, personal, anniversaries (the birthday reminders), moon phases, and so on.
+
+1. In the `radio` service of your compose file, mount the folder where the script writes `calendar.ics` (on the host) at `/calendar`. If the file is on another machine, set `calendar.ics` in `radio.yaml` to an `http(s)://` address where it's served.
+2. Make sure the script runs regularly, for example every hour with cron. The radio re-reads the file every 5 minutes.
+3. Check with `docker compose exec radio python -m radio check`. It lists today's events and today's and tomorrow's birthdays.
+
 ## Importing your iTunes playlists into Navidrome
 
 `tools/itunes_to_navidrome.py` reads an iTunes export, finds each song in your Navidrome library by title, artist, album and length, and creates the same playlists there. File paths don't need to match, so it works even though iTunes is on Windows and Navidrome is on the server. It only needs Python.
@@ -140,6 +151,8 @@ Live football flashes are only produced while someone is listening. Back-announc
 | `radio/segments.py` | writes segment scripts and holds all default phrase pools |
 | `radio/sources.py` | Open-Meteo weather/sun, RSS and Google News headlines |
 | `radio/sports.py` | live football: finds your teams' matches, turns score changes into flashes |
+| `radio/personal.py` | calendar (.ics) events and birthdays |
+| `radio/jingles.py` | composes and synthesizes the jingles (no samples) |
 | `radio/tts.py` | Kokoro TTS (loaded on demand) + ffmpeg mastering (loudness, sting, bed) |
 | `radio/navidrome.py` | Subsonic API client |
 | `radio/web.py`, `radio/static/index.html` | stream endpoint with ICY titles, JSON API, player page |

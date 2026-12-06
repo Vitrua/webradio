@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import random
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from . import speech
 from .sources import WMO
@@ -216,12 +216,95 @@ DEFAULT_PHRASES: dict[str, list[str]] = {
     "sport_live_now": ["{home} and {away} are playing right now: {score}.", "Live right now: {score}."],
     "sport_result": ["Earlier today: {score}.", "Today's result: {score}."],
     "sport_postponed": ["{home} against {away} has been postponed."],
+    # "coming up" announcements: {list} is built from song_ref / song_join / song_join_last
+    "song_ref": ["{title} by {artist}", "{artist} with {title}", "{title} from {artist}", "{title}, by {artist}"],
+    "song_join": ["then", "followed by", "after that", "and then"],
+    "song_join_last": ["and finally", "and to round it off,", "and last but not least,", "and then"],
+    "coming_up": [
+        "Coming up on {station}: {list}.",
+        "Here's what's next: {list}.",
+        "Stay tuned, because next we've got {list}.",
+        "Still to come: {list}.",
+        "Coming your way: {list}.",
+        "Next on the playlist: {list}.",
+        "Don't go anywhere. Up next, {list}.",
+        "Lined up for you: {list}.",
+        "Keep listening for {list}.",
+        "In the next few minutes: {list}.",
+        "Here's a sneak peek at what's coming: {list}.",
+        "Get ready for {list}.",
+    ],
+    "coming_up_one": ["Coming up next: {list}.", "Next, it's {list}.", "Stay tuned for {list}."],
+    "coming_up_then_segment": [
+        "Coming up: {list}. Then, at {seg_time}, {segment}.",
+        "Next, {list}, and after that it's time for {segment}.",
+        "Stick around: {list}, and then {segment} at {seg_time}.",
+        "First {list}. After that, {segment}.",
+        "Here's the plan: {list}, then {segment}.",
+        "Up next, {list}. And at {seg_time}, don't miss {segment}.",
+        "{count} more songs before {segment}: {list}.",
+        "Still to come: {list}, and then we'll catch up with {segment}.",
+    ],
+    "coming_up_one_then_segment": [
+        "One more song before {segment}: {list}.",
+        "Next, {list}, and then it's {segment}.",
+        "Coming up: {list}. Then, at {seg_time}, {segment}.",
+        "Just {list}, and then we're over to {segment}.",
+    ],
+    "coming_up_segment_first": [
+        "In just a moment, {segment}. After that, {list}.",
+        "Coming up right after this: {segment}, and then {list}.",
+        "Next up, it's {segment}. Then we'll be back with {list}.",
+        "Stay with us: {segment} is just around the corner, followed by {list}.",
+        "It's almost {seg_time}, so {segment} is next. Then, {list}.",
+    ],
+    # your day
+    "calendar_intro": [
+        "Here's what's on your calendar today.",
+        "Let's look at your day.",
+        "Your agenda for today.",
+        "A quick look at your calendar.",
+        "Here's what your {weekday} looks like.",
+        "You've got {count} things on the calendar today.",
+    ],
+    "calendar_event": ["At {at}, {title}.", "{title}, at {at}.", "Then at {at}: {title}.", "{at}: {title}."],
+    "calendar_training": [
+        "Training at {at}: {title}. Don't forget your shoes!",
+        "At {at}, it's training time: {title}.",
+        "Workout at {at}: {title}.",
+    ],
+    "calendar_all_day": ["All day: {title}.", "Today: {title}.", "On for the whole day: {title}."],
+    "calendar_last": ["And", "Finally,", "Last but not least,"],
+    "calendar_empty": [
+        "Your calendar is clear today. Enjoy!",
+        "Nothing on the calendar today. A free day!",
+        "No appointments today. Time is all yours.",
+    ],
+    "calendar_moon": ["Tonight's sky: {title}.", "Look up tonight: {title}.", "And in the sky tonight, {title}."],
+    "birthday_today": [
+        "Today is {title}! Don't forget to send your wishes.",
+        "Special day today: {title}. Time to call and celebrate!",
+        "Mark it: today it's {title}.",
+        "Today we celebrate: {title}!",
+    ],
+    "birthday_tomorrow": [
+        "Reminder: tomorrow is {title}. Maybe it's time to get a present!",
+        "Heads up, tomorrow it's {title}. Got a gift ready?",
+        "Don't forget: {title} is tomorrow.",
+        "One day to go until {title}. Plan something nice!",
+        "A friendly reminder: tomorrow is {title}.",
+    ],
+    "birthday_soon": ["Coming up in {days} days: {title}.", "In {days} days, it's {title}."],
     "back_announce": [
         "That was {title}, by {artist}.",
         "You just heard {artist}, with {title}.",
         "{title}, from {artist}.",
         "That's {artist}, and {title}.",
         "Before that, {artist} with {title}.",
+        "That one was {title}, by {artist}.",
+        "{artist} there, with {title}.",
+        "We just heard {title} from {artist}.",
+        "A little {artist} for you, that was {title}.",
     ],
     "up_next": [
         "Coming up next, {title} by {artist}.",
@@ -238,6 +321,7 @@ class SegmentWriter:
         self.sources = sources
         self.state = state
         self.sports = None  # set by __main__ when live football is configured
+        self.personal = None  # calendar, set by __main__
 
     def phrases(self) -> Phrases:
         return Phrases(DEFAULT_PHRASES, self.cfg["phrases"], self.state.setdefault("phrase_memory", {}))
@@ -252,7 +336,8 @@ class SegmentWriter:
             "part": speech.part_of_day(when),
         }
 
-    async def write(self, rule: dict, when: datetime, prev_song=None, next_song=None) -> tuple[list[str], list[str]]:
+    async def write(self, rule: dict, when: datetime, prev_song=None, next_song=None,
+                    upcoming: list[dict] | None = None, next_segment: dict | None = None) -> tuple[list[str], list[str]]:
         """Returns (paragraphs, headline keys to mark as read)."""
         P = self.phrases()
         ctx = self._ctx(when)
@@ -261,8 +346,11 @@ class SegmentWriter:
         self._used = used_keys  # so one segment never reads the same story in two blocks
         self._used_titles: list[str] = []
         content = 0  # blocks with real content (not just greetings)
+        has_coming_up = any(i["type"] == "coming_up" for i in rule["_items"])
         for item in rule["_items"]:
             kind = item["type"]
+            if random.random() > float(item.get("chance", 1.0)):  # a block can be "sometimes"
+                continue
             try:
                 if kind == "greeting":
                     paragraphs.append(P.pick("greeting", **ctx))
@@ -292,9 +380,24 @@ class SegmentWriter:
                             content += 1
                 elif kind == "back_announce":
                     if prev_song:
-                        line = P.pick("back_announce", title=prev_song["title"], artist=prev_song["artist"], **ctx)
-                        if next_song and random.random() < item.get("up_next_chance", 0.5):
-                            line += " " + P.pick("up_next", title=next_song["title"], artist=next_song["artist"], **ctx)
+                        line = P.pick("back_announce", title=speech.song_title(prev_song["title"]),
+                                      artist=prev_song["artist"], **ctx)
+                        if next_song and not has_coming_up and random.random() < item.get("up_next_chance", 0.5):
+                            line += " " + P.pick("up_next", title=speech.song_title(next_song["title"]),
+                                                 artist=next_song["artist"], **ctx)
+                        paragraphs.append(line)
+                        content += 1
+                elif kind == "calendar":
+                    lines = await self._calendar(P, item, when, ctx)
+                    paragraphs += lines
+                    content += bool(lines)
+                elif kind == "birthdays":
+                    lines = await self._birthdays(P, item, when, ctx)
+                    paragraphs += lines
+                    content += bool(lines)
+                elif kind == "coming_up":
+                    line = self._coming_up(P, item, ctx, upcoming or [], next_segment)
+                    if line:
                         paragraphs.append(line)
                         content += 1
                 else:
@@ -314,6 +417,83 @@ class SegmentWriter:
         return speech.with_voice(speech.clean(text, speech.voice_lang(voice)[:2]), voice)
 
     # ---- blocks --------------------------------------------------------
+    def _song_list(self, P: Phrases, songs: list[dict]) -> str:
+        """'Gurenge by LiSA, then Idol from YOASOBI, and finally Blinding Lights by The Weeknd'."""
+        parts = []
+        for i, s in enumerate(songs):
+            name = P.pick("song_ref", title=speech.song_title(s["title"]), artist=s["artist"])
+            if i == 0:
+                parts.append(name)
+            elif i == len(songs) - 1 and len(songs) > 2:
+                parts.append(f"{P.pick('song_join_last')} {name}")
+            else:
+                parts.append(f"{P.pick('song_join')} {name}")
+        return ", ".join(parts)
+
+    # ---- your day --------------------------------------------------------
+    async def _calendar(self, P: Phrases, item, when: datetime, ctx) -> list[str]:
+        if not self.personal:
+            return []
+        style = self.cfg["station"]["clock"]
+        events = await self.personal.on_day(when.date(), types=("event",))
+        if item.get("upcoming_only", True):  # in the afternoon, skip what's already over
+            events = [e for e in events if e["all_day"] or e["end"] > when]
+        moon = await self.personal.on_day(when.date(), types=("moon",)) if item.get("moon", True) else []
+        out = []
+        if not events:
+            if item.get("say_if_empty", True):
+                out.append(P.pick("calendar_empty", **ctx))
+        else:
+            out.append(P.pick("calendar_intro", count=speech.num(len(events)), **ctx))
+            for i, e in enumerate(events[:int(item.get("max", 8))]):
+                if e["all_day"]:
+                    line = P.pick("calendar_all_day", title=e["title"], **ctx)
+                else:
+                    t = e["start"]
+                    key = "calendar_training" if e["category"] == "training" else "calendar_event"
+                    line = P.pick(key, title=e["title"], at=speech.clock(t.hour, t.minute, style), **ctx)
+                line = line[0].upper() + line[1:]
+                if i == len(events) - 1 and len(events) > 1:
+                    line = P.pick("calendar_last") + " " + line[0].lower() + line[1:]
+                out.append(line)
+        for m in moon:
+            out.append(P.pick("calendar_moon", title=m["title"], **ctx))
+        return out
+
+    async def _birthdays(self, P: Phrases, item, when: datetime, ctx) -> list[str]:
+        if not self.personal:
+            return []
+        out = []
+        if item.get("today", True):
+            for e in await self.personal.on_day(when.date(), types=("birthday",)):
+                out.append(P.pick("birthday_today", title=e["title"], **ctx))
+        days = int(item.get("days_ahead", 1))
+        for d in range(1, days + 1):
+            for e in await self.personal.on_day(when.date() + timedelta(days=d), types=("birthday",)):
+                key = "birthday_tomorrow" if d == 1 else "birthday_soon"
+                out.append(P.pick(key, title=e["title"], days=speech.num(d), **ctx))
+        return out
+
+    def _coming_up(self, P: Phrases, item: dict, ctx: dict, songs: list[dict], seg: dict | None) -> str:
+        songs = songs[:int(item.get("count", 3))]
+        if not songs:
+            return ""
+        if seg and item.get("mention_segments", True):
+            rule = seg["rule"]
+            name = rule.get("announce_as") or (rule["name"] if rule["name"].lower().startswith("the ")
+                                                 else "the " + rule["name"].lower())
+            t = datetime.fromtimestamp(seg["time"], self.cfg.tz)
+            args = {**ctx, "segment": name, "seg_time": speech.clock(t.hour, t.minute, self.cfg["station"]["clock"])}
+            k = seg["songs_before"]
+            if k <= 0:
+                return P.pick("coming_up_segment_first", list=self._song_list(P, songs[:2]), **args)
+            before = songs[:k]
+            key = "coming_up_one_then_segment" if k == 1 else "coming_up_then_segment"
+            return P.pick(key, list=self._song_list(P, before), count=speech.num(k).capitalize(), **args)
+        key = "coming_up_one" if len(songs) == 1 else "coming_up"
+        return P.pick(key, list=self._song_list(P, songs), **ctx)
+
+
     def _cities(self, item) -> list:
         return item.get("cities") or self.cfg["cities"]
 

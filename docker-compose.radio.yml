@@ -14,6 +14,7 @@ services:
       - /home/giacomo/webradio/config:/config        # radio.yaml + jingles
       - /home/giacomo/webradio/data:/data            # playout state + rendered segments
       - /home/giacomo/webradio/models:/models        # voice model (~350 MB, downloaded on first start)
+      - /home/giacomo/magicmirror/assets:/calendar:ro # folder where your sync script writes calendar.ics (adjust)
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=traefik-public-music"
