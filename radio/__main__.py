@@ -18,6 +18,7 @@ from aiohttp import web
 
 from .config import Config
 from .navidrome import Navidrome
+from .kugo import Kugo
 from .personal import Personal
 from .playout import Planner
 from .sources import Sources, feed_url
@@ -44,6 +45,7 @@ async def run() -> None:
     sports = Sports(cfg, planner, lambda: bool(broadcaster.listeners))
     planner.writer.sports = sports
     planner.writer.personal = Personal(cfg)
+    planner.writer.kugo = Kugo(cfg)
 
     app = build_app(cfg, planner, broadcaster, tts, sports)
     runner = web.AppRunner(app, access_log=None)
@@ -150,6 +152,18 @@ async def check() -> None:
         except Exception as e:
             print(f"calendar: ERROR {e}")
         await personal.close()
+    if any(i["type"].startswith("kugo") for r in cfg["segments"] for i in r["_items"]):
+        kugo = Kugo(cfg)
+        try:
+            st = await kugo.state()
+            leg = st["traveler"]["leg"]
+            facts = await kugo.facts()
+            print(f"kugo: OK, {st['traveler']['name']} is going from {leg['from']['name']} to {leg['to']['name']}; "
+                  f"{len(facts)} city facts read from {kugo.kcfg['site']}")
+            print(f"  about {leg['to']['name']}: {await kugo.describe(leg['to']) or '(no fact found)'}")
+        except Exception as e:
+            print(f"kugo: ERROR {e}")
+        await kugo.close()
     for cat, meta in cfg["feeds"].items():
         for f in meta["feeds"]:
             url = feed_url(f)

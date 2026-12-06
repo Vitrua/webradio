@@ -97,6 +97,9 @@ jingles:
 #   text:"…"       your own sentence; {station} {time} {date} {weekday} {part} are filled in
 #   calendar       today's events from your calendar (in the afternoon only what's still ahead), + moon phase
 #   birthdays      birthdays/anniversaries today and tomorrow (options: today, days_ahead)
+#   kugo           an update on Kugo's journey (vitrua.top): where he is, arrival time, a fact about his
+#                  destination, weather, the vote for his next stop, cheers... a different mix every time
+#   kugo_arrival   a short bulletin right after Kugo reaches a city (put it in an every_songs segment)
 #   back_announce  "That was X by Y"
 #   coming_up      the next songs by title and artist, and the next news/weather block if it comes
 #                  before them ("Next, Gurenge by LiSA, then Idol from YOASOBI. Then, at five, the anime news.")
@@ -104,7 +107,8 @@ jingles:
 # Per segment you can also set: days (a day group, day names or "all"), voice, speed,
 # chance (0–1, "sometimes"; also works on a single block), cities (for weather/sun),
 # when_idle (skip|render, for every_songs segments), sting (jingle before it, "" for none),
-# announce_as (how "coming up" names it, e.g. "the anime news"), file (play an audio file instead of speaking).
+# announce_as (how "coming up" names it, e.g. "the anime news"), file (play an audio file instead of speaking),
+# timing (fade or after_song: overrides transitions.segment_timing for this segment).
 # Times: a list like ["07:00", "12:30"], or a range: { from: "05:00", to: "09:30", every: 45 }.
 segments:
   # ── mornings, every day ──
@@ -202,12 +206,27 @@ segments:
     at: ["13:00"]
     items: [time, { news: world, count: 3 }, { news: italian_sport, count: 3 }, sunset]
 
+  # ── Kugo, the travelling duck ──
+  - name: Kugo update               # every two hours, 08:00 to 22:00
+    announce_as: "the Kugo update"
+    timing: after_song              # never cuts a song: waits for it to end
+    days: all
+    at: { from: "08:00", to: "22:00", every: 120 }
+    voice: "bf_lily"
+    items: [kugo]
+
   # ── between songs ──
   - name: Coming up             # every 3 songs: sometimes what just played, then the next 3 songs
     every_songs: 3
     when_idle: skip            # don't spend CPU on these when nobody is listening
     sting: "auto:upnext"
     items: [{ back_announce: null, chance: 0.5 }, { coming_up: null, count: 3 }]
+
+  - name: Kugo arrival          # checks between songs; speaks only when Kugo has just reached a city
+    every_songs: 1
+    when_idle: skip
+    voice: "bf_lily"
+    items: [kugo_arrival]
 
   - name: Station ID            # the jingle with the station name, now and then between songs
     every_songs: 7
@@ -264,6 +283,14 @@ calendar:
     "🎈": { name: anniversaries, type: birthday }
     "⚽": { name: Milan, type: skip }        # the live football already covers Milan
     "🌛": { name: moon phases, type: moon }
+
+# ─── Kugo ───────────────────────────────────────────────────────────────────────
+# Read from the same API and city facts that vitrua.top uses (facts: the site's script, else Wikipedia).
+kugo:
+  api: "https://kugo-api.vitruastudio.workers.dev/api/state"
+  site: "https://vitrua.top/"
+  say_site: "vitrua dot top"      # how the voice says the website
+  traveler: kugo
 
 # ─── Live football ────────────────────────────────────────────────────────────
 # While one of these teams plays, the music fades out for a few seconds on kick-off, goals,

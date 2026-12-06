@@ -161,14 +161,16 @@ class Planner:
         slots = [x for x in slots if random.random() <= float(x[0].get("chance", 1.0))]
         if slots:
             T = slots[0][1]
+            # a segment can insist on waiting for the song to end (timing: after_song), e.g. the Kugo update
+            timing = "after_song" if any(_timing(r, tr) == "after_song" for r, _, _ in slots) else tr["segment_timing"]
             prev = self._last_song()
             if T <= cursor:  # its time already came during a segment: speak now, song after
                 self.state["queue"].insert(0, song)
                 seg_start = cursor
-            elif tr["segment_timing"] == "fade" and T - cursor >= float(tr["min_song_seconds"]):
+            elif timing == "fade" and T - cursor >= float(tr["min_song_seconds"]):
                 self._add_song(song, cursor, T, fade=float(tr["fade_out_seconds"]))
                 seg_start, prev = T, song
-            elif tr["segment_timing"] == "fade":
+            elif timing == "fade":
                 self.state["queue"].insert(0, song)  # too little time to start it; play it after the segment
                 seg_start = cursor
             else:
@@ -415,7 +417,7 @@ class Planner:
             return None
         i = max(k for k, st in enumerate(starts) if st <= when)
         tr = self.cfg["transitions"]
-        before = i + 1 if tr["segment_timing"] == "after_song" else i
+        before = i + 1 if _timing(rule, tr) == "after_song" else i
         return {"rule": rule, "time": when, "songs_before": before}
 
     async def _pick(self, source: dict) -> dict:
@@ -468,3 +470,8 @@ class Planner:
                 return pick
             bags[key] = []
         raise RuntimeError(f"could not pick a song from {source}")
+
+
+def _timing(rule: dict, transitions: dict) -> str:
+    """fade (cut the song at the segment's time) or after_song (wait for it to end); per segment or global."""
+    return rule.get("timing") or transitions["segment_timing"]

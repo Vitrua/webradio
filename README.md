@@ -39,6 +39,7 @@ It works like ErsatzTV does for TV. The schedule always runs on the wall clock, 
 - **Clean transitions:** at a segment's time the song fades out and the voice starts, and the next song waits for it (`segment_timing: fade`). With `after_song`, the segment waits for the song to end instead. You can add an optional sting before segments and a music bed under the voice.
 - **Live football flashes** from ESPN's public scoreboards (free, no key, usually about a minute behind TV). Between matches it costs one small request per league every 30 minutes. While one of your teams plays, it makes one request every 30 s. The `matches` block adds today's games and results to any scheduled segment.
 - **Your day:** in the morning it reads today's calendar events (training, appointments, all-day events, the moon phase) and the birthdays and anniversaries of today and tomorrow. In the evening it reminds you of tomorrow's birthdays.
+- **Kugo updates:** every two hours, a report on Kugo's journey from vitrua.top: where he's going, how far he is, his arrival time, a fact about his destination, the weather where he is, the vote for his next stop and the latest cheers. Each report is a different mix. There's also a short bulletin right after he reaches a city.
 - **Weather and sun data** from Open-Meteo (free, no key). Cities are configurable (Lugano and Zurich by default). After 17:00 it gives tomorrow's forecast, and after sunset tomorrow's sunrise.
 - **Italian fallback:** when the English sources have too little on a topic (Treviso, Italian sport), the voice says so and an Italian voice reads headlines from the Italian press. Any category can do this with `fallback:` in the config.
 - **News** from any RSS or Atom feed, or straight from a **Google News search** (`google:Treviso`). Headlines are never read twice, the same story from two sources is only read once, and dead feeds are skipped. Segments can air "sometimes" (`chance: 0.5`).
@@ -152,6 +153,7 @@ Live football flashes are only produced while someone is listening. Back-announc
 | `radio/phrases.py` | every sentence the voice can say (650+, grouped by topic) |
 | `radio/sources.py` | Open-Meteo weather/sun, RSS and Google News headlines |
 | `radio/sports.py` | live football: finds your teams' matches, turns score changes into flashes |
+| `radio/kugo.py` | Kugo's journey: reads the Kugo API and the city facts from vitrua.top, builds the updates |
 | `radio/personal.py` | calendar (.ics) events and birthdays |
 | `radio/jingles.py` | composes and synthesizes the jingles (no samples) |
 | `radio/tts.py` | Kokoro TTS (loaded on demand) + ffmpeg mastering (loudness, sting, bed) |

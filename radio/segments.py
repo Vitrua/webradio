@@ -26,6 +26,7 @@ class SegmentWriter:
         self.state = state
         self.sports = None  # set by __main__ when live football is configured
         self.personal = None  # calendar, set by __main__
+        self.kugo = None  # Kugo's journey, set by __main__
 
     def phrases(self) -> Phrases:
         return Phrases(DEFAULT_PHRASES, self.cfg["phrases"], self.state.setdefault("phrase_memory", {}))
@@ -95,6 +96,13 @@ class SegmentWriter:
                     line = await self._time_to_sunset(P, when, item, ctx)
                     if line:
                         paragraphs.append(line)
+                elif kind in ("kugo", "kugo_arrival"):
+                    if self.kugo:
+                        memory = self.state.setdefault("kugo", {})
+                        lines = (await self.kugo.compose(P, when, item, ctx, memory) if kind == "kugo"
+                                 else await self.kugo.arrival(P, when, ctx, memory))
+                        paragraphs += lines
+                        content += bool(lines)
                 elif kind == "calendar":
                     lines = await self._calendar(P, item, when, ctx)
                     paragraphs += lines
