@@ -91,6 +91,7 @@ jingles:
 #   station_id     "You're listening to …"
 #   weather        current conditions + today's range (after 17:00: tomorrow's forecast)
 #   sun            sunrise / sunset / daylight (after sunset: tomorrow's sunrise)
+#   sunset         time left until sunset ("Sunset in Lugano is in two hours"), only while the sun is up
 #   matches        today's games of the teams under `sports:` (kick-off times, live scores, results)
 #   news:<feed>    headlines from a feed category below; options: count, summaries, max_age_hours, say_if_empty
 #   text:"…"       your own sentence; {station} {time} {date} {weekday} {part} are filled in
@@ -112,7 +113,7 @@ segments:
     days: all
     at: { from: "05:00", to: "09:30", every: 45 }
     items: [greeting, weather, { news: world, count: 2 }, { news: lugano, count: 1 }, { news: zurich, count: 1 },
-            { news: treviso, count: 1, chance: 0.5 }]
+            { news: treviso, count: 1, chance: 0.5 }, sunset]
 
   - name: Your day                  # right after the morning news at 06:30 and 08:00
     announce_as: "your day"
@@ -126,61 +127,61 @@ segments:
     announce_as: "the local news"
     days: weekday
     at: ["11:00", "15:30"]
-    items: [{ news: lugano, count: 2 }, { news: zurich, count: 2 }, { news: treviso, count: 2 }]
+    items: [{ news: lugano, count: 2 }, { news: zurich, count: 2 }, { news: treviso, count: 2 }, sunset]
 
   - name: World news
     announce_as: "the world news"
     days: weekday
     at: ["12:00", "18:00"]
-    items: [time, { news: world, count: 3 }]
+    items: [time, { news: world, count: 3 }, sunset]
 
   - name: Lunch weather and sport
     announce_as: "the weather and sports update"
     days: weekday
     at: ["12:30"]
-    items: [weather, matches, { news: italian_sport, count: 3 }]
+    items: [weather, matches, { news: italian_sport, count: 3 }, sunset]
 
   # ── every day ──
   - name: Country overview          # "sometimes": each time has a 50% chance to air
     days: all
     at: ["10:30", "14:30", "20:30"]
     chance: 0.5
-    items: [{ news: italy, count: 2 }, { news: switzerland, count: 2 }, { news: vietnam, count: 2 }]
+    items: [{ news: italy, count: 2 }, { news: switzerland, count: 2 }, { news: vietnam, count: 2 }, sunset]
 
   - name: Italian sport
     announce_as: "the Italian sports news"
     days: all
     at: ["16:00", "22:00"]
     voice: "am_michael"
-    items: [{ news: italian_sport, count: 4 }, matches]
+    items: [{ news: italian_sport, count: 4 }, matches, sunset]
 
   - name: Anime news
     announce_as: "the anime news"
     days: all
     at: ["17:00"]
     voice: "af_bella"
-    items: [{ news: anime, count: 4 }]
+    items: [{ news: anime, count: 4 }, sunset]
 
   - name: Hololive news
     announce_as: "the hololive news"
     days: all
     at: ["17:45"]
     voice: "af_bella"
-    items: [{ news: hololive, count: 3 }]
+    items: [{ news: hololive, count: 3 }, sunset]
 
   - name: Pokemon news
     announce_as: "the Pokemon news"
     days: all
     at: ["18:30"]
     voice: "am_puck"
-    items: [{ news: pokemon, count: 3 }]
+    items: [{ news: pokemon, count: 3 }, sunset]
 
   - name: Games news
     announce_as: "the gaming news"
     days: all
     at: ["19:00"]
     voice: "am_puck"
-    items: [{ news: games, count: 4 }]
+    items: [{ news: games, count: 4 }, sunset]
 
   - name: Evening outlook
     announce_as: "the evening weather"
@@ -193,13 +194,13 @@ segments:
     announce_as: "the weekend roundup"
     days: weekend
     at: ["10:00"]
-    items: [matches, { news: anime, count: 2 }, { news: italian_sport, count: 2 }]
+    items: [matches, { news: anime, count: 2 }, { news: italian_sport, count: 2 }, sunset]
 
   - name: Weekend news
     announce_as: "the news"
     days: weekend
     at: ["13:00"]
-    items: [time, { news: world, count: 3 }, { news: italian_sport, count: 3 }]
+    items: [time, { news: world, count: 3 }, { news: italian_sport, count: 3 }, sunset]
 
   # ── between songs ──
   - name: Coming up             # every 3 songs: sometimes what just played, then the next 3 songs
@@ -286,7 +287,7 @@ sports:
     - name: Vietnam
       leagues: [fifa.friendly, fifa.world, fifa.worldq.afc, aff.championship, afc.asian.cup, afc.cupq]
 
-# Add or replace any phrase pool (see radio/segments.py for all keys and the defaults).
+# Add or replace any phrase pool (see radio/phrases.py for all keys and the defaults).
 phrases:
   station_id:
     - "You're listening to {station}."

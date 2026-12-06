@@ -97,7 +97,7 @@ Everything lives in **`config/radio.yaml`**. It's commented, but in short:
 | change the voice | `voice.voice` (list at `/api/voices`), or `voice:` on a single segment |
 | make segments wait for the song to end | `transitions.segment_timing: after_song` |
 | add a jingle / bed | put MP3s in `config/jingles/`, set `jingles.sting` / `jingles.bed` |
-| change what the voice says | `phrases:`; every key and default is in `radio/segments.py` |
+| change what the voice says | `phrases:`; every key and default is in `radio/phrases.py` |
 
 Use the **Preview** buttons on the web page (or `docker compose exec radio python -m radio preview "Morning show"`) to hear a segment right away without waiting for its time.
 
@@ -148,7 +148,8 @@ Live football flashes are only produced while someone is listening. Back-announc
 |---|---|
 | `radio/playout.py` | the timeline: picks songs, places segments at their times, inserts live flashes, persists state |
 | `radio/streamer.py` | on-demand broadcaster: wall-clock-paced PCM → one ffmpeg MP3 encoder → all listeners |
-| `radio/segments.py` | writes segment scripts and holds all default phrase pools |
+| `radio/segments.py` | writes the segment scripts |
+| `radio/phrases.py` | every sentence the voice can say (650+, grouped by topic) |
 | `radio/sources.py` | Open-Meteo weather/sun, RSS and Google News headlines |
 | `radio/sports.py` | live football: finds your teams' matches, turns score changes into flashes |
 | `radio/personal.py` | calendar (.ics) events and birthdays |

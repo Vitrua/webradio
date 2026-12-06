@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 from . import speech
 from .sources import WMO
+from .phrases import DEFAULT_PHRASES
 from .speech import Phrases
 
 
@@ -16,303 +17,6 @@ def _cond(code) -> str:
 
 log = logging.getLogger("radio.segments")
 
-# Every list is a pool; one line is drawn at random, never the same one twice in a row.
-# Override or extend any key under `phrases:` in radio.yaml.
-DEFAULT_PHRASES: dict[str, list[str]] = {
-    "greeting": [
-        "Good {part}! It's {time} on {date}, and this is {station}.",
-        "Hello and good {part}. {date}, {time}, here on {station}.",
-        "It's {time}, good {part}, you're tuned to {station}.",
-        "Good {part}, everyone. The time is {time}, on this {weekday}.",
-        "Hi there, it's {time} on {station}. Hope your {weekday} {part} is going well.",
-    ],
-    "time": ["It's {time}.", "The time right now is {time}.", "Time check: {time}.", "{time} on {station}."],
-    "station_id": [
-        "You're listening to {station}.",
-        "This is {station}. Stay tuned.",
-        "{station}, your music, all day long.",
-        "Back to the music, here on {station}.",
-        "Stay with us, more music is on the way.",
-    ],
-    "weather_intro": [
-        "Let's take a look at the weather.",
-        "Here's your weather update.",
-        "Time for the weather.",
-        "Now, the weather.",
-        "A quick look outside, with the weather.",
-    ],
-    "weather_now": [
-        "In {city}, it's currently {temp} degrees with {cond}.",
-        "{city} right now: {temp} degrees and {cond}.",
-        "Over in {city}, we have {cond} and {temp} degrees.",
-        "It's {temp} degrees in {city} at the moment, with {cond}.",
-    ],
-    "weather_feels": ["It feels more like {feels}.", "But it feels like {feels}."],
-    "weather_today": [
-        "Today's high is {high}, with a low of {low}.",
-        "Expect a high of {high} and a low of {low} today.",
-        "Temperatures today between {low} and {high}.",
-    ],
-    "weather_tomorrow": [
-        "Tomorrow brings {cond}, with a high of {high} and a low of {low}.",
-        "Looking ahead to tomorrow: {cond}, from {low} up to {high} degrees.",
-        "For tomorrow, expect {cond} and a high of {high}.",
-    ],
-    "weather_rain": [
-        "There's a {pop} percent chance of rain, so maybe keep an umbrella handy.",
-        "Chance of precipitation: {pop} percent.",
-        "Rain chances are around {pop} percent.",
-    ],
-    "weather_wind": ["It's windy too, with gusts around {wind} {wind_unit}.", "Winds are blowing at {wind} {wind_unit}."],
-    "sun_day": [
-        "In {city}, the sun rose at {rise} and will set at {set}.",
-        "Sunset in {city} today is at {set}, after a sunrise at {rise}.",
-        "{city} gets the sun from {rise} until {set} today.",
-    ],
-    "sun_morning": [
-        "In {city}, the sun rises at {rise} and sets at {set}.",
-        "Sunrise in {city} is at {rise}, sunset at {set}.",
-        "{city} sees the sun come up at {rise}, and go down at {set}.",
-    ],
-    "sun_night": [
-        "Tomorrow, the sun rises in {city} at {rise}.",
-        "Sunrise tomorrow in {city}: {rise}.",
-        "In {city}, look for tomorrow's sunrise at {rise}.",
-    ],
-    "sun_daylight": ["That's {daylight} of daylight.", "Altogether, {daylight} of daylight today."],
-    "news_intro": [
-        "Here are the latest {topic} headlines.",
-        "Let's catch up on {topic} news.",
-        "Time for some {topic} news.",
-        "What's happening in {topic}? Here's the roundup.",
-    ],
-    "news_intro_world": [
-        "Now, the news from around the world.",
-        "Here's what's happening around the globe.",
-        "Time for the world headlines.",
-        "Let's check in on the world news.",
-    ],
-    "news_intro_swiss": [
-        "Now, news from Switzerland.",
-        "Here's what's making headlines in Switzerland.",
-        "Closer to home, the Swiss news.",
-        "Let's see what's happening around Switzerland.",
-    ],
-    "news_intro_anime": [
-        "Calling all otaku! Here's the latest from the world of anime.",
-        "Time for anime news. Grab your snacks.",
-        "What's new in anime and manga? Let's find out.",
-        "Your anime update, fresh off the press.",
-        "And now, the anime corner.",
-    ],
-    "news_intro_games": [
-        "Controllers down for a moment, it's gaming news time.",
-        "Level up with the latest video game headlines.",
-        "Here's what's new in the world of games.",
-        "Press start on today's gaming news.",
-        "Gamers, this one's for you. The latest from the gaming world.",
-    ],
-    "news_intro_tech": [
-        "Now, a byte of tech news.",
-        "Here's what's new in technology.",
-        "Time for the tech headlines.",
-    ],
-    "news_intro_local": [
-        "Now, local news from {topic}.",
-        "What's happening in {topic}? Here's the latest.",
-        "Let's head to {topic} for the local news.",
-        "News from around {topic}.",
-    ],
-    "news_intro_country": [
-        "Now, an overview of the news from {topic}.",
-        "Let's see what's making headlines in {topic}.",
-        "Here's what's happening in {topic}.",
-        "A quick look at {topic}.",
-    ],
-    "news_intro_italian_sport": [
-        "Time for Italian sport.",
-        "Now, the sports news from Italy.",
-        "Here's the latest from Italian football and beyond.",
-        "Forza! It's Italian sports news time.",
-    ],
-    "news_intro_hololive": [
-        "And now, the latest from hololive.",
-        "Time for some hololive news. Konnichiwa, everyone!",
-        "What are the hololive talents up to? Let's find out.",
-        "Your hololive update.",
-    ],
-    "news_intro_pokemon": [
-        "Gotta catch all the news! Here's the latest on Pokemon.",
-        "Trainers, listen up. It's Pokemon news time.",
-        "A wild news update appeared! Pokemon headlines.",
-        "What's new in the world of Pokemon? Let's see.",
-    ],
-    "news_fallback_more": [
-        "And from the Italian press:",
-        "There's more from {topic} in Italian:",
-        "Here's what the local papers are saying, in Italian:",
-    ],
-    "news_fallback_only": [
-        "Today's {topic} news comes straight from the Italian press.",
-        "Not much in English today, so here it is in Italian.",
-        "Let's hear it in Italian, from the local papers.",
-    ],
-    "news_next_it": ["Inoltre,", "Intanto,", "E ancora,", "Poi,", ""],
-    "news_next": ["Also,", "Meanwhile,", "In other news,", "Next up,", "", "And,"],
-    "news_last": ["And finally,", "Last one,", "One more,", "To wrap up,"],
-    "news_outro": [
-        "That's the {topic} news for now.",
-        "And that's your {topic} update.",
-        "More {topic} news later today.",
-        "",
-    ],
-    "news_none": ["No fresh {topic} news right now. Back to the music."],
-    # live football flashes
-    "sport_flash_intro": ["Sports flash!", "A quick football update.", "Football news, right now.", "Breaking into the music for a moment.", "Live football!"],
-    "sport_score_now": ["It's now {score}.", "The score: {score}.", "That makes it {score}."],
-    "sport_kickoff": [
-        "Kick-off! {home} against {away} is under way, in the {competition}.",
-        "And we're off! {home} versus {away} has started.",
-        "The referee blows the whistle: {home} against {away} has begun.",
-    ],
-    "sport_goal_for": [
-        "Goal! Goal for {team}! {player} scores {minute}.",
-        "Yes! {team} score! It's {player}, {minute}.",
-        "Goal for {team}! {player} finds the net {minute}.",
-        "What a moment! {player} scores for {team}, {minute}.",
-    ],
-    "sport_goal_against": [
-        "Bad news: {team} have scored. {player}, {minute}.",
-        "Goal for {team}, unfortunately. {player} scores {minute}.",
-        "{team} score against {opponent}. {player}, {minute}.",
-    ],
-    "sport_goal": ["Goal for {team}! {player} scores {minute}.", "{player} scores for {team}, {minute}."],
-    "sport_own_goal": ["An own goal by {player}, {minute}!", "{player} puts it into his own net, {minute}."],
-    "sport_penalty": ["From the penalty spot.", "A penalty, converted.", "Calmly, from the spot."],
-    "sport_red_card": [
-        "Red card! {player} of {team} is sent off, {minute}.",
-        "{team} are down to ten: red card for {player}, {minute}.",
-        "Off he goes! {player} sees red, {minute}.",
-    ],
-    "sport_penalty_miss": ["Penalty missed! {player} fails to score for {team}, {minute}."],
-    "sport_halftime": [
-        "Half-time between {home} and {away}: {score}.",
-        "That's the break. At half-time, {score}.",
-        "Half-time in the {competition}: {score}.",
-    ],
-    "sport_second_half": ["The second half is under way: {score}.", "We're back for the second half, {score}."],
-    "sport_full_time": ["Full time! {score}", "It's all over: {score}", "The final whistle: {score}"],
-    "sport_after_pens": ["after penalties, {pens}", "on penalties, {pens}"],
-    "sport_win": ["A win for {team}!", "Three points for {team}!", "{team} win it! Great result.", "Victory for {team}!"],
-    "sport_loss": ["A defeat for {team}, unfortunately.", "Not {team}'s day.", "{team} lose this one."],
-    "sport_draw": ["It ends in a draw.", "Honours even.", "Points shared."],
-    "sport_winner": ["{team} take it.", "The win goes to {team}."],
-    "sport_matches_intro": ["Here's today's football for the teams we follow.", "On the pitch today:", "Football today:"],
-    "sport_today": [
-        "{home} host {away} at {time}, in the {competition}.",
-        "Today at {time}, it's {home} against {away}.",
-        "{home} versus {away} kicks off at {time}.",
-    ],
-    "sport_live_now": ["{home} and {away} are playing right now: {score}.", "Live right now: {score}."],
-    "sport_result": ["Earlier today: {score}.", "Today's result: {score}."],
-    "sport_postponed": ["{home} against {away} has been postponed."],
-    # "coming up" announcements: {list} is built from song_ref / song_join / song_join_last
-    "song_ref": ["{title} by {artist}", "{artist} with {title}", "{title} from {artist}", "{title}, by {artist}"],
-    "song_join": ["then", "followed by", "after that", "and then"],
-    "song_join_last": ["and finally", "and to round it off,", "and last but not least,", "and then"],
-    "coming_up": [
-        "Coming up on {station}: {list}.",
-        "Here's what's next: {list}.",
-        "Stay tuned, because next we've got {list}.",
-        "Still to come: {list}.",
-        "Coming your way: {list}.",
-        "Next on the playlist: {list}.",
-        "Don't go anywhere. Up next, {list}.",
-        "Lined up for you: {list}.",
-        "Keep listening for {list}.",
-        "In the next few minutes: {list}.",
-        "Here's a sneak peek at what's coming: {list}.",
-        "Get ready for {list}.",
-    ],
-    "coming_up_one": ["Coming up next: {list}.", "Next, it's {list}.", "Stay tuned for {list}."],
-    "coming_up_then_segment": [
-        "Coming up: {list}. Then, at {seg_time}, {segment}.",
-        "Next, {list}, and after that it's time for {segment}.",
-        "Stick around: {list}, and then {segment} at {seg_time}.",
-        "First {list}. After that, {segment}.",
-        "Here's the plan: {list}, then {segment}.",
-        "Up next, {list}. And at {seg_time}, don't miss {segment}.",
-        "{count} more songs before {segment}: {list}.",
-        "Still to come: {list}, and then we'll catch up with {segment}.",
-    ],
-    "coming_up_one_then_segment": [
-        "One more song before {segment}: {list}.",
-        "Next, {list}, and then it's {segment}.",
-        "Coming up: {list}. Then, at {seg_time}, {segment}.",
-        "Just {list}, and then we're over to {segment}.",
-    ],
-    "coming_up_segment_first": [
-        "In just a moment, {segment}. After that, {list}.",
-        "Coming up right after this: {segment}, and then {list}.",
-        "Next up, it's {segment}. Then we'll be back with {list}.",
-        "Stay with us: {segment} is just around the corner, followed by {list}.",
-        "It's almost {seg_time}, so {segment} is next. Then, {list}.",
-    ],
-    # your day
-    "calendar_intro": [
-        "Here's what's on your calendar today.",
-        "Let's look at your day.",
-        "Your agenda for today.",
-        "A quick look at your calendar.",
-        "Here's what your {weekday} looks like.",
-        "You've got {count} things on the calendar today.",
-    ],
-    "calendar_event": ["At {at}, {title}.", "{title}, at {at}.", "Then at {at}: {title}.", "{at}: {title}."],
-    "calendar_training": [
-        "Training at {at}: {title}. Don't forget your shoes!",
-        "At {at}, it's training time: {title}.",
-        "Workout at {at}: {title}.",
-    ],
-    "calendar_all_day": ["All day: {title}.", "Today: {title}.", "On for the whole day: {title}."],
-    "calendar_last": ["And", "Finally,", "Last but not least,"],
-    "calendar_empty": [
-        "Your calendar is clear today. Enjoy!",
-        "Nothing on the calendar today. A free day!",
-        "No appointments today. Time is all yours.",
-    ],
-    "calendar_moon": ["Tonight's sky: {title}.", "Look up tonight: {title}.", "And in the sky tonight, {title}."],
-    "birthday_today": [
-        "Today is {title}! Don't forget to send your wishes.",
-        "Special day today: {title}. Time to call and celebrate!",
-        "Mark it: today it's {title}.",
-        "Today we celebrate: {title}!",
-    ],
-    "birthday_tomorrow": [
-        "Reminder: tomorrow is {title}. Maybe it's time to get a present!",
-        "Heads up, tomorrow it's {title}. Got a gift ready?",
-        "Don't forget: {title} is tomorrow.",
-        "One day to go until {title}. Plan something nice!",
-        "A friendly reminder: tomorrow is {title}.",
-    ],
-    "birthday_soon": ["Coming up in {days} days: {title}.", "In {days} days, it's {title}."],
-    "back_announce": [
-        "That was {title}, by {artist}.",
-        "You just heard {artist}, with {title}.",
-        "{title}, from {artist}.",
-        "That's {artist}, and {title}.",
-        "Before that, {artist} with {title}.",
-        "That one was {title}, by {artist}.",
-        "{artist} there, with {title}.",
-        "We just heard {title} from {artist}.",
-        "A little {artist} for you, that was {title}.",
-    ],
-    "up_next": [
-        "Coming up next, {title} by {artist}.",
-        "Next, it's {artist}.",
-        "Up next on {station}, {artist} with {title}.",
-        "Stay tuned for {title}.",
-    ],
-}
 
 
 class SegmentWriter:
@@ -387,6 +91,10 @@ class SegmentWriter:
                                                  artist=next_song["artist"], **ctx)
                         paragraphs.append(line)
                         content += 1
+                elif kind == "sunset":
+                    line = await self._time_to_sunset(P, when, item, ctx)
+                    if line:
+                        paragraphs.append(line)
                 elif kind == "calendar":
                     lines = await self._calendar(P, item, when, ctx)
                     paragraphs += lines
@@ -526,6 +234,23 @@ class SegmentWriter:
                 lines.append(P.pick("weather_rain", pop=speech.num(round(pop))))
             out.append(" ".join(lines))
         return out
+
+    async def _time_to_sunset(self, P: Phrases, when: datetime, item, ctx) -> str:
+        """'Sunset in Lugano is in two hours and fifteen minutes.' Only between sunrise and sunset."""
+        city = (item.get("cities") or self.cfg["cities"])[0]
+        w = await self.sources.weather(city, self.cfg["units"])
+        rise = datetime.fromisoformat(w["daily"]["sunrise"][0])
+        sset = datetime.fromisoformat(w["daily"]["sunset"][0])
+        local = when.replace(tzinfo=None)
+        if not rise <= local < sset:
+            return ""
+        minutes = (sset - local).total_seconds() / 60
+        if minutes > 60:
+            minutes = round(minutes / 5) * 5  # "two hours and fifteen minutes", not "...and thirteen"
+        t = speech.clock(sset.hour, sset.minute, self.cfg["station"]["clock"])
+        key = "sunset_soon" if minutes <= 30 else "sunset_in"
+        line = P.pick(key, city=w["city"], left=speech.duration(max(1, minutes)), at=t, **ctx)
+        return line[0].upper() + line[1:]
 
     async def _sun(self, P: Phrases, when: datetime, item) -> list[str]:
         style = self.cfg["station"]["clock"]

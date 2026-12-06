@@ -152,12 +152,17 @@ class Phrases:
         last = self.memory.get(key)
         if len(idx) > 1 and last in idx:
             idx.remove(last)
-        i = random.choice(idx)
-        self.memory[key] = i
-        try:
-            return options[i].format(**fmt)
-        except (KeyError, IndexError):
-            return options[i]
+        random.shuffle(idx)
+        if last in range(len(options)) and last not in idx:
+            idx.append(last)  # repeating beats saying nothing
+        for i in idx:  # a phrase needing a value we don't have is skipped, never read out as "{title}"
+            try:
+                text = options[i].format(**fmt)
+            except (KeyError, IndexError, ValueError):
+                continue
+            self.memory[key] = i
+            return text
+        return ""
 
 
 _SONG_JUNK = re.compile(r"\s*[\(\[][^\)\]]*\b(remaster(ed)?|version|edit|mix|mono|stereo|explicit|clean|bonus|"
