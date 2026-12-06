@@ -27,7 +27,7 @@ voice:
   # Blends work too: "af_heart:0.6+bf_emma:0.4". Full list: /api/voices
   voice: "af_heart"
   speed: 1.0
-  loudness: -14.5              # LUFS of the voice (music and jingles are about -16); higher = louder voice
+  loudness: -13                # LUFS of the voice (jingles are -16); higher = louder voice, max about -11
   keep_loaded_seconds: 120     # free the voice model's memory after this much idle time
 
 units:

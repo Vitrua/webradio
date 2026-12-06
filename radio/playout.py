@@ -237,6 +237,8 @@ class Planner:
                     t, under = last["end"], None
                 if seg:
                     t = seg["end"] + float(tr["gap_seconds"])
+            if not first and self.state.get("announce_after_block"):
+                t = await self._announce_after_block(t, listening)
             return t
 
         self._add_song(song, cursor, end)
@@ -261,24 +263,47 @@ class Planner:
                 continue
             if random.random() > float(rule.get("chance", 1.0)):
                 continue
-            upcoming, next_seg = [], None
-            kinds = {i["type"] for i in rule["_items"]}
-            if kinds & {"back_announce", "coming_up"}:
-                count = max([int(i.get("count", 3)) for i in rule["_items"] if i["type"] == "coming_up"] or [1])
-                upcoming = await self._upcoming(t, count)
-                if "coming_up" in kinds:
-                    next_seg = self._next_scheduled(t, upcoming)
-            seg = await self._segment(rule, t, t, None, prev_song=song,
-                                      next_song=upcoming[0] if upcoming else None,
-                                      upcoming=upcoming, next_segment=next_seg)
-            if seg:
-                over = min(float(rule.get("talk_over") or 0), (seg["end"] - seg["start"]) - 2.0)
-                if over > 0.5:  # the next song starts quietly under the end of the announcement
-                    seg["end"] -= over
-                    seg["talk_over"] = round(over, 3)
-                    return seg["end"]
-                return seg["end"] + float(self.cfg["transitions"]["gap_seconds"])
+            after = await self._between_songs(rule, song, t)
+            if after is not None:
+                return after
         return t
+
+    async def _between_songs(self, rule: dict, song: dict | None, t: float) -> float | None:
+        """Air one every-N-songs segment at t; returns where the next song starts (None: nothing said)."""
+        upcoming, next_seg = [], None
+        kinds = {i["type"] for i in rule["_items"]}
+        if kinds & {"back_announce", "coming_up"}:
+            count = max([int(i.get("count", 3)) for i in rule["_items"] if i["type"] == "coming_up"] or [1])
+            upcoming = await self._upcoming(t, count)
+            if "coming_up" in kinds:
+                next_seg = self._next_scheduled(t, upcoming)
+        seg = await self._segment(rule, t, t, None, prev_song=song,
+                                  next_song=upcoming[0] if upcoming else None,
+                                  upcoming=upcoming, next_segment=next_seg)
+        if not seg:
+            return None
+        if next_seg and "coming_up" in kinds:
+            # it only got as far as a corner or the news: the songs after it get their turn right after it
+            self.state["announce_after_block"] = rule["name"]
+        over = min(float(rule.get("talk_over") or 0), (seg["end"] - seg["start"]) - 2.0)
+        if over > 0.5:  # the next song starts quietly under the end of the announcement
+            seg["end"] -= over
+            seg["talk_over"] = round(over, 3)
+            return seg["end"]
+        return seg["end"] + float(self.cfg["transitions"]["gap_seconds"])
+
+    async def _announce_after_block(self, t: float, listening: bool) -> float:
+        """After a scheduled block that the last 'coming up' stopped at: say what plays next."""
+        name = self.state.pop("announce_after_block", None)
+        rule = next((r for r in self.cfg["segments"] if r["name"] == name), None)
+        if not rule or (not listening and rule.get("when_idle", "skip") == "skip"):
+            return t
+        tr = self.cfg["transitions"]
+        if any(_timing(r, tr) == "duck" for r, _, _ in self._slots_between(t, t + HOLD_BEFORE_DUCK)):
+            return t  # more news right away: the normal count will catch up
+        self.state["counters"][name] = 0
+        after = await self._between_songs(rule, None, t)  # no "that was...": the block came in between
+        return t if after is None else after
 
     def _add_song(self, song: dict, start: float, end: float, fade: float = 0.0) -> None:
         self._add({"kind": "song", "start": start, "end": end, "fade_out": fade,
