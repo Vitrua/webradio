@@ -20,17 +20,11 @@ from datetime import datetime
 import aiohttp
 
 from . import speech
+from .countries import country_name, search_name
 from .sources import WMO
 
 log = logging.getLogger("radio.kugo")
 
-COUNTRIES = {
-    "IT": "Italy", "CH": "Switzerland", "AT": "Austria", "FR": "France", "DE": "Germany", "SI": "Slovenia",
-    "HR": "Croatia", "ES": "Spain", "PT": "Portugal", "SM": "San Marino", "VA": "Vatican City", "MC": "Monaco",
-    "LI": "Liechtenstein", "BE": "Belgium", "NL": "Netherlands", "LU": "Luxembourg", "GB": "United Kingdom",
-    "IE": "Ireland", "DK": "Denmark", "CZ": "Czech Republic", "HU": "Hungary", "SK": "Slovakia", "PL": "Poland",
-    "BA": "Bosnia and Herzegovina", "ME": "Montenegro", "RS": "Serbia", "AL": "Albania", "GR": "Greece", "MT": "Malta",
-}
 VERBS = {"walk": ["waddling", "toddling", "walking"], "swim": ["paddling", "swimming"], "fly": ["flying", "soaring"]}
 DEFAULTS = {"api": "https://kugo-api.vitruastudio.workers.dev/api/state", "site": "https://vitrua.top/",
             "say_site": "vitrua dot top", "traveler": "kugo"}
@@ -132,26 +126,59 @@ class Kugo:
             return self._wiki[cid]
         text = ""
         names = [city["name"]]
-        if city.get("cc") in COUNTRIES:
-            names.append(f"{city['name']}, {COUNTRIES[city['cc']]}")
+        if search_name(city.get("cc")):
+            names.append(f"{city['name']}, {search_name(city.get('cc'))}")
         for name in names:
-            try:
-                url = "https://en.wikipedia.org/api/rest_v1/page/summary/" + urllib.parse.quote(name) + "?redirect=true"
-                async with self._s().get(url) as r:
-                    if r.status != 200:
-                        continue
-                    d = await r.json(content_type=None)
-                if d.get("type") != "standard" or not d.get("extract"):
-                    continue
-                sentences = re.split(r"(?<=[.!?])\s+", d["extract"].strip())
-                text = sentences[0]
-                if len(sentences) > 1 and len(text) + len(sentences[1]) < 260:
-                    text += " " + sentences[1]
+            text = await self._wiki_summary(name, near=city)
+            if text:
                 break
-            except Exception as e:
-                log.info("wikipedia lookup for %s failed: %s", name, e)
+        if not text and city.get("lat") is not None and city.get("lon") is not None:
+            # many towns share a name ("Springfield", "London"): ask Wikipedia what's at his destination
+            title = await self._wiki_near(city)
+            if title:
+                text = await self._wiki_summary(title, near=city)
         self._wiki[cid] = text
         return text
+
+    async def _wiki_summary(self, title: str, near: dict | None = None) -> str:
+        try:
+            url = "https://en.wikipedia.org/api/rest_v1/page/summary/" + urllib.parse.quote(title) + "?redirect=true"
+            async with self._s().get(url) as r:
+                if r.status != 200:
+                    return ""
+                d = await r.json(content_type=None)
+        except Exception as e:
+            log.info("wikipedia lookup for %s failed: %s", title, e)
+            return ""
+        if d.get("type") != "standard" or not d.get("extract"):
+            return ""  # disambiguation pages and the like
+        coords = d.get("coordinates") or {}
+        if near and near.get("lat") is not None and coords.get("lat") is not None:
+            if _km(near["lat"], near["lon"], coords["lat"], coords["lon"]) > 60:
+                return ""  # a different place with the same name
+        extract = re.sub(r"\s+([,.;])", r"\1", re.sub(r"\s+", " ", d["extract"])).strip()
+        sentences = re.split(r"(?<=[.!?])\s+", extract)
+        text = sentences[0]
+        if len(sentences) > 1 and len(text) + len(sentences[1]) < 260:
+            text += " " + sentences[1]
+        return text
+
+    async def _wiki_near(self, city: dict) -> str:
+        """Title of the Wikipedia page for the place at the city's coordinates whose name matches."""
+        params = {"action": "query", "list": "geosearch", "gscoord": f"{city['lat']}|{city['lon']}",
+                  "gsradius": "10000", "gslimit": "20", "format": "json"}
+        try:
+            async with self._s().get("https://en.wikipedia.org/w/api.php", params=params) as r:
+                found = (await r.json(content_type=None)).get("query", {}).get("geosearch", [])
+        except Exception as e:
+            log.info("wikipedia geosearch for %s failed: %s", city["name"], e)
+            return ""
+        name = city["name"].lower()
+        for page in found:  # nearest first
+            title = page.get("title", "")
+            if title.lower() == name or title.lower().startswith(name + ","):
+                return title
+        return ""
 
     # ---- the story -----------------------------------------------------
     @staticmethod
@@ -184,7 +211,7 @@ class Kugo:
         name, src, dst = trav.get("name", "Kugo"), leg["from"], leg["to"]
         site = self.kcfg["say_site"]
         a = {**ctx, "name": name, "from": src["name"], "to": dst["name"], "site": site,
-             "verb": random.choice(VERBS.get(mode, VERBS["walk"]))}
+             "verb": random.choice(VERBS.get(mode, VERBS["walk"])), "arrived": arrived}
 
         out = [P.pick("kugo_intro", **a)]
         if arrived:
@@ -202,14 +229,17 @@ class Kugo:
         # optional beats, a different handful each time
         beats = {
             "city": 5 if memory.get("last_fact_city") != dst["id"] else 1,
-            "weather": 3, "stats": 2, "poll": 4, "cheer": 2, "boost": 3, "departed": 1,
+            "weather": 3, "stats": 2, "poll": 4, "options": 2, "cheer": 2, "boost": 3, "departed": 1,
+            "speed": 2, "terrain": 2, "memory": 2,
         }
+        exclusive = {"poll": "options", "options": "poll"}  # two ways of talking about the vote: one per update
         n = int(item.get("extras", random.choice([2, 3, 3, 4])))
         chosen: list[str] = []
         pool = dict(beats)
         while pool and len(chosen) < n:
             k = random.choices(list(pool), weights=list(pool.values()))[0]
             pool.pop(k)
+            pool.pop(exclusive.get(k, ""), None)
             line = await self._beat(k, P, trav, st, when, a, memory)
             if line:
                 chosen.append(line)
@@ -224,9 +254,9 @@ class Kugo:
             fact = await self.describe(dst)
             lines = []
             if dst.get("pop"):
-                lines.append(P.pick("kugo_city_size", pop=big(dst["pop"]), country=COUNTRIES.get(dst.get("cc"), ""),
-                                    **a) if dst.get("cc") in COUNTRIES else P.pick("kugo_city_size_short",
-                                                                                   pop=big(dst["pop"]), **a))
+                country = country_name(dst.get("cc"))
+                lines.append(P.pick("kugo_city_size", pop=big(dst["pop"]), country=country, **a) if country
+                             else P.pick("kugo_city_size_short", pop=big(dst["pop"]), **a))
             if fact:
                 lines.append(P.pick("kugo_fact", fact=fact.rstrip("."), **a))
                 memory["last_fact_city"] = dst["id"]
@@ -287,6 +317,48 @@ class Kugo:
         if kind == "boost":
             mins = round(leg.get("boostMs", 0) / 60000)
             return P.pick("kugo_boost", minutes=speech.num(mins), **a) if mins >= 1 else ""
+        if kind == "speed":
+            frac, mode = self._position(trav, when.timestamp() * 1000)
+            speed = (trav.get("speeds") or {}).get(mode)
+            if not speed or a.get("arrived"):
+                return ""
+            key = {"swim": "kugo_speed_swim", "fly": "kugo_speed_fly"}.get(mode, "kugo_speed")
+            return P.pick(key, speed=_decimal(speed), **a)
+        if kind == "terrain":
+            ter = trav.get("terrain") or {}
+            options = []
+            if ter.get("coast") and _direction(ter.get("seaDir")):
+                options.append(("kugo_terrain_coast", {"sea_dir": _direction(ter.get("seaDir"))}))
+            if ter.get("water") and _direction(ter.get("waterDir")):
+                options.append(("kugo_terrain_water", {"water_dir": _direction(ter.get("waterDir"))}))
+            if ter.get("climate"):
+                options.append(("kugo_terrain_climate", {"climate": str(ter["climate"]).lower()}))
+            if not options:
+                return ""
+            key, extra = random.choice(options)
+            return P.pick(key, **extra, **a)
+        if kind == "memory":
+            facts = await self.facts()
+            here = {leg["to"]["id"], leg["from"]["id"]}
+            past = [s["city"] for s in (trav.get("stops") or [])
+                    if s["city"]["id"] in facts and s["city"]["id"] not in here]
+            past = [c for c in past if c["id"] != memory.get("last_memory")] or past
+            if not past:
+                return ""
+            city = random.choice(past)
+            memory["last_memory"] = city["id"]
+            return P.pick("kugo_memory", past=city["name"], past_fact=facts[city["id"]].rstrip("."), **a)
+        if kind == "options":
+            poll = trav.get("poll") or {}
+            opts = poll.get("options") or []
+            if poll.get("next") or poll.get("closed") or len(opts) < 2:
+                return ""
+            parts = []
+            for o in opts[:4]:
+                d = _compass(o.get("compass", ""))
+                parts.append(f"{o['city']['name']} to the {d}" if d else o["city"]["name"])
+            text = ", ".join(parts[:-1]) + ", or " + parts[-1]
+            return P.pick("kugo_options", options=text, **a)
         if kind == "departed":
             ago = (when.timestamp() * 1000 - leg["departAt"]) / 60000
             return P.pick("kugo_departed", ago=minutes_words(ago), **a) if ago > 0 else ""
@@ -327,3 +399,29 @@ def _compass(c: str) -> str:
 
 def _cap(text: str) -> str:
     return text[:1].upper() + text[1:]
+
+
+def _km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    import math
+    p = math.pi / 180
+    a = (math.sin((lat2 - lat1) * p / 2) ** 2
+         + math.cos(lat1 * p) * math.cos(lat2 * p) * math.sin((lon2 - lon1) * p / 2) ** 2)
+    return 12742 * math.asin(math.sqrt(a))
+
+
+def _decimal(x: float) -> str:
+    """4.8 -> 'four point eight', 35 -> 'thirty-five'."""
+    whole, dec = int(x), int(round((x - int(x)) * 10))
+    if dec == 10:
+        whole, dec = whole + 1, 0
+    return speech.num(whole) + (f" point {speech.num(dec)}" if dec else "")
+
+
+def _direction(d) -> str:
+    """'SW' or a bearing in degrees -> 'south-west'."""
+    if d is None or d == "":
+        return ""
+    if isinstance(d, (int, float)):
+        names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+        d = names[int((float(d) % 360 + 22.5) // 45) % 8]
+    return _compass(str(d).upper())
