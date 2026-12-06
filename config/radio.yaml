@@ -69,14 +69,20 @@ rotation:
                                # both can also be set on a single source: { playlist: "Jazz", max_song_minutes: 25 }
 
 transitions:
-  segment_timing: fade         # fade: the song fades out right at the segment's time
-                               # after_song: the segment waits for the current song to end
+  segment_timing: after_song   # after_song: the segment waits for the current song to end
+                               # fade: the song fades out right at the segment's time
+                               # duck: right at the segment's time, the song carries on quietly under the
+                               #       voice until it ends (or fades out when the voice is done)
   fade_out_seconds: 4
+  duck_seconds: 1.5            # duck: how quickly the song drops to the background
+  duck_volume: 0.15            # duck: song volume under the voice (0.15 is about -16 dB)
   min_song_seconds: 45         # if less than this would play before a segment, play the segment first
   gap_seconds: 0.4             # silence after a segment before the next song
 
 # Jingles: "auto:news", "auto:upnext", "auto:sports" and "auto:station_id" are original jingles the radio
-# composes itself on first start (the station ID speaks the station name). Use a path such as
+# composes itself on first start (the station ID speaks the station name). The corners have their own:
+# "auto:pokemon" (8-bit chiptune), "auto:anime" (opening-theme hit), "auto:popculture" (arcade synthwave),
+# "auto:holo" (idol pop) and "auto:kugo" (a duck's tuba march with a quack). Use a path such as
 # /config/jingles/mine.mp3 for your own, or "" for none.
 jingles:
   sting: "auto:news"           # before every spoken segment (a segment can set its own `sting:`)
@@ -100,15 +106,23 @@ jingles:
 #   kugo           an update on Kugo's journey (vitrua.top): where he is, arrival time, a fact about his
 #                  destination, weather, the vote for his next stop, cheers... a different mix every time
 #   kugo_arrival   a short bulletin right after Kugo reaches a city (put it in an every_songs segment)
+#   pokemon_of_day a Pokémon of the day (PokéAPI): who it is, then size/abilities/habitat, then evolution/rarity
+#   anime_of_day   an anime (one day) or manga (the next) from AniList: spoiler-free premise, details, curiosities
+#   popculture     a famous game, film, cartoon, comic, band, J-pop or K-pop artist (one category per day): what it
+#                  is, then curiosities from Wikipedia (never the plot)
+#   holo           a hololive member of the day (Virtual YouTuber Wiki): profile, trivia, latest happenings, plus
+#                  birthdays and a hololive headline
+#                  These four say something different at each of the segment's three times; add part: 0/1/2 to force one.
 #   back_announce  "That was X by Y"
 #   coming_up      the next songs by title and artist, and the next news/weather block if it comes
-#                  before them ("Next, Gurenge by LiSA, then Idol from YOASOBI. Then, at five, the anime news.")
+#                  before them ("Next, Gurenge by LiSA, then Idol from YOASOBI. Then, at three, anime of the day.")
 #                  options: count (songs, default 3), mention_segments (true/false)
 # Per segment you can also set: days (a day group, day names or "all"), voice, speed,
 # chance (0–1, "sometimes"; also works on a single block), cities (for weather/sun),
 # when_idle (skip|render, for every_songs segments), sting (jingle before it, "" for none),
 # announce_as (how "coming up" names it, e.g. "the anime news"), file (play an audio file instead of speaking),
-# timing (fade or after_song: overrides transitions.segment_timing for this segment).
+# timing (after_song, fade or duck: overrides transitions.segment_timing for this segment).
+# talk_over (every_songs segments: the next song starts quietly under the last N seconds of the voice).
 # Times: a list like ["07:00", "12:30"], or a range: { from: "05:00", to: "09:30", every: 45 }.
 segments:
   # ── mornings, every day ──
@@ -116,6 +130,7 @@ segments:
     announce_as: "the morning news"
     days: all
     at: { from: "05:00", to: "09:30", every: 45 }
+    timing: duck                    # right on time: the song goes on quietly under the news
     items: [greeting, weather, { news: world, count: 2 }, { news: lugano, count: 1 }, { news: zurich, count: 1 },
             { news: treviso, count: 1, chance: 0.5 }, sunset]
 
@@ -133,11 +148,12 @@ segments:
     at: ["11:00", "15:30"]
     items: [{ news: lugano, count: 2 }, { news: zurich, count: 2 }, { news: treviso, count: 2 }, sunset]
 
-  - name: World news
-    announce_as: "the world news"
+  - name: World news                # world headlines, then anime, games, Pokémon and hololive news
+    announce_as: "the news"
     days: weekday
     at: ["12:00", "18:00"]
-    items: [time, { news: world, count: 3 }, sunset]
+    items: [time, { news: world, count: 3 }, { news: anime, count: 2 }, { news: games, count: 2 },
+            { news: pokemon, count: 1, chance: 0.66 }, { news: hololive, count: 1, chance: 0.66 }, sunset]
 
   - name: Lunch weather and sport
     announce_as: "the weather and sports update"
@@ -159,33 +175,42 @@ segments:
     voice: "am_michael"
     items: [{ news: italian_sport, count: 4 }, matches, sunset]
 
-  - name: Anime news
-    announce_as: "the anime news"
+  # ── daily features: same subject all day, new content at each of the three airings ──
+  - name: Pokemon of the day
+    announce_as: "Pokémon of the day"
     days: all
-    at: ["17:00"]
-    voice: "af_bella"
-    items: [{ news: anime, count: 4 }, sunset]
-
-  - name: Hololive news
-    announce_as: "the hololive news"
-    days: all
-    at: ["17:45"]
-    voice: "af_bella"
-    items: [{ news: hololive, count: 3 }, sunset]
-
-  - name: Pokemon news
-    announce_as: "the Pokemon news"
-    days: all
-    at: ["18:30"]
+    at: ["09:50", "13:40", "19:20"]
+    timing: after_song
     voice: "am_puck"
-    items: [{ news: pokemon, count: 3 }, sunset]
+    sting: "auto:pokemon"
+    items: [pokemon_of_day]
 
-  - name: Games news
-    announce_as: "the gaming news"
+  - name: Anime of the day          # anime one day, manga the next
+    announce_as: "anime of the day"
     days: all
-    at: ["19:00"]
-    voice: "am_puck"
-    items: [{ news: games, count: 4 }, sunset]
+    at: ["10:15", "15:00", "20:50"]
+    timing: after_song
+    voice: "af_bella"
+    sting: "auto:anime"
+    items: [anime_of_day]
+
+  - name: Pop culture corner        # game, film, cartoon, comic, band, J-pop, K-pop: one category per day
+    announce_as: "the pop culture corner"
+    days: all
+    at: ["11:20", "16:40", "21:10"]
+    timing: after_song
+    voice: "am_michael"
+    sting: "auto:popculture"
+    items: [popculture]
+
+  - name: Holo corner               # a hololive member of the day, birthdays, latest happenings, a headline
+    announce_as: "the holo corner"
+    days: all
+    at: ["12:15", "17:30", "22:40"]
+    timing: after_song
+    voice: "af_sky"
+    sting: "auto:holo"
+    items: [holo]
 
   - name: Evening outlook
     announce_as: "the evening weather"
@@ -198,13 +223,14 @@ segments:
     announce_as: "the weekend roundup"
     days: weekend
     at: ["10:00"]
-    items: [matches, { news: anime, count: 2 }, { news: italian_sport, count: 2 }, sunset]
+    items: [matches, { news: italian_sport, count: 3 }, sunset]
 
   - name: Weekend news
     announce_as: "the news"
     days: weekend
     at: ["13:00"]
-    items: [time, { news: world, count: 3 }, { news: italian_sport, count: 3 }, sunset]
+    items: [time, { news: world, count: 3 }, { news: italian_sport, count: 3 }, { news: anime, count: 2 }, { news: games, count: 2 },
+            { news: pokemon, count: 1, chance: 0.66 }, { news: hololive, count: 1, chance: 0.66 }, sunset]
 
   # ── Kugo, the travelling duck ──
   - name: Kugo update               # every two hours, 08:00 to 22:00
@@ -213,6 +239,7 @@ segments:
     days: all
     at: { from: "08:00", to: "22:00", every: 120 }
     voice: "bf_lily"
+    sting: "auto:kugo"
     items: [kugo]
 
   # ── between songs ──
@@ -220,12 +247,14 @@ segments:
     every_songs: 3
     when_idle: skip            # don't spend CPU on these when nobody is listening
     sting: "auto:upnext"
+    talk_over: 15              # the next song starts softly under the last 15 seconds of the announcement
     items: [{ back_announce: null, chance: 0.5 }, { coming_up: null, count: 3 }]
 
   - name: Kugo arrival          # checks between songs; speaks only when Kugo has just reached a city
     every_songs: 1
     when_idle: skip
     voice: "bf_lily"
+    sting: "auto:kugo"
     items: [kugo_arrival]
 
   - name: Station ID            # the jingle with the station name, now and then between songs

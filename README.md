@@ -4,7 +4,8 @@ A personal, self-hosted internet radio for **radio.vitrua.top**. It plays music 
 
 - the weather, sunrise and sunset times;
 - local news (Lugano, Zurich, Treviso) and overviews of Italy, Switzerland and Vietnam;
-- world, Italian sport, anime, hololive, Pokémon and games news, plus any RSS feed or Google News search you add;
+- world, Italian sport, anime, games, Pokémon and hololive news, plus any RSS feed or Google News search you add;
+- four daily features, each aired three times a day with new content every time: **Pokémon of the day**, **anime or manga of the day**, a **pop culture corner** (game, film, cartoon, comic, band, J-pop or K-pop) and a **holo corner** (a hololive member, birthdays, latest happenings);
 - back-announcements between songs.
 
 It also follows **AC Milan, Italy, Switzerland and Vietnam** live: on kick-off, goals, red cards, half-time and full time, the music fades out, the voice gives the news, and the song fades back in where it stopped.
@@ -33,10 +34,10 @@ It works like ErsatzTV does for TV. The schedule always runs on the wall clock, 
 
 - **Programming by day group** (weekday / weekend, or your own groups and single days). Each time block plays a Navidrome playlist (smart playlists work), several playlists, a genre, your starred songs or the whole library shuffled. It avoids repeating songs and artists too soon.
 - **Spoken segments** at clock times or every N songs, built from blocks: `greeting`, `time`, `station_id`, `weather`, `sun`, `news:<feed>`, `text:"…"`, `back_announce`.
-- **Lots of variety:** every line is drawn at random from a phrase pool and never repeats twice in a row. You can override any pool in the config. Each segment can use its own voice (anime news in one voice, games news in another).
-- **"Coming up" announcements:** every 3 songs the voice names the next three by title and artist. When a news or weather block comes first, it says so instead ("One more song before the anime news: Gurenge by LiSA."). Dozens of sentence patterns keep it from sounding repetitive.
-- **Original jingles,** composed by the radio itself on first start, so there's nothing to license. There's a news sting, an "up next" chime, a sports sting, and a station ID that speaks the station name over a short musical hit. Swap any of them for your own MP3 in `config/radio.yaml`.
-- **Clean transitions:** at a segment's time the song fades out and the voice starts, and the next song waits for it (`segment_timing: fade`). With `after_song`, the segment waits for the song to end instead. You can add an optional sting before segments and a music bed under the voice.
+- **Lots of variety:** every line is drawn at random from a phrase pool and never repeats twice in a row. You can override any pool in the config. Each segment can use its own voice (the Pokémon of the day in one voice, the holo corner in another).
+- **"Coming up" announcements:** every 3 songs the voice names the next three by title and artist. When a news or weather block comes first, it says so instead ("One more song before the holo corner: Gurenge by LiSA."). Dozens of sentence patterns keep it from sounding repetitive. Like a real DJ, the voice talks over the start of the next song: it fades in softly under the last 15 seconds and comes up to full volume when the voice is done (`talk_over` in the config).
+- **Original jingles,** composed by the radio itself on first start, so there's nothing to license. There's a news sting, an "up next" chime, a sports sting, and a station ID that speaks the station name over a short musical hit. Each corner has its own themed sting too: 8-bit chiptune for the Pokémon of the day, an anime-opening hit for anime and manga, arcade synthwave for pop culture, idol pop for the holo corner, and a waddling tuba march with a quack for Kugo. Swap any of them for your own MP3 in `config/radio.yaml`.
+- **Clean transitions:** segments wait for the current song to end (`segment_timing: after_song`). The morning news is right on time instead (`timing: duck`): at the exact minute the song drops to a quiet background under the voice and plays out its end there. A third mode, `fade`, fades the song out at the segment's time. The voice says which it is: "It's five o'clock, and we interrupt this song for the morning news", or "It's two past three: we're two minutes late with the local news, but that song deserved to finish" (or, now and then, that it's right on time). You can add an optional sting before segments and a music bed under the voice.
 - **Live football flashes** from ESPN's public scoreboards (free, no key, usually about a minute behind TV). Between matches it costs one small request per league every 30 minutes. While one of your teams plays, it makes one request every 30 s. The `matches` block adds today's games and results to any scheduled segment.
 - **Your day:** in the morning it reads today's calendar events (training, appointments, all-day events, the moon phase) and the birthdays and anniversaries of today and tomorrow. In the evening it reminds you of tomorrow's birthdays.
 - **Kugo updates:** every two hours, a report on Kugo's journey from vitrua.top: where he's going, how far he is, his arrival time, a fact about his destination, the weather where he is, the vote for his next stop and the latest cheers. Each report is a different mix. There's also a short bulletin right after he reaches a city.
@@ -125,6 +126,25 @@ Calendar events and birthdays need no new Google setup. The radio reads the `cal
 
 The playlists are made public so the `radio` user can play them (`source: { playlist: "Morning" }`); `--private` skips that. If matches are too loose or too strict, change `--threshold` (default 0.78).
 
+## Daily features
+
+Each feature keeps the same subject all day, chosen by date, so a restart changes nothing. Each of its three airings says something new:
+
+| Feature | Source | 1st airing | 2nd | 3rd |
+|---|---|---|---|---|
+| Pokémon of the day | PokéAPI | who it is: number, type, region, a Pokédex entry | size, abilities, habitat | evolution, best stat, rarity |
+| Anime / manga of the day (alternating) | AniList (top 600 by popularity) | spoiler-free premise | studio or author, episodes, genres, themes, fan score | behind-the-scenes curiosities from Wikipedia |
+| Pop culture corner | Wikidata (the 150 best-known per category) + Wikipedia | what it is | curiosities | more curiosities |
+| Holo corner | Virtual YouTuber Wiki + Google News | profile, personality, debut, fan name | trivia | latest happenings this year, a hololive headline |
+
+The anime, games, Pokémon and hololive headlines are read in the news blocks: the weekday news at 12:00 and 18:00, and the weekend news at 13:00.
+
+- **Pop culture categories** rotate one per day: game, film, cartoon, comic, band, J-pop, K-pop.
+- **Spoilers are kept out:** curiosities never come from plot, story, episode or character sections, and AniList's spoiler tags and hidden-spoiler text are dropped.
+- **Varied curiosities:** at most two from each part of the article (production, reception, legacy, merchandise...), and at most two about sales or money, so a blockbuster doesn't turn into six box-office figures.
+- **Holo corner:** only current hololive members (no HOLOSTARS, no graduates). A member's birthday is announced on the day.
+- **Caching:** member profiles and the pop culture lists are refreshed weekly and saved in `data/features-cache.json`.
+
 ## Resource use (N100)
 
 | State | CPU | RAM |
@@ -153,6 +173,7 @@ Live football flashes are only produced while someone is listening. Back-announc
 | `radio/phrases.py` | every sentence the voice can say (650+, grouped by topic) |
 | `radio/sources.py` | Open-Meteo weather/sun, RSS and Google News headlines |
 | `radio/sports.py` | live football: finds your teams' matches, turns score changes into flashes |
+| `radio/formats.py` | the daily features: Pokémon, anime/manga, pop culture corner, holo corner |
 | `radio/kugo.py` | Kugo's journey: reads the Kugo API and the city facts from vitrua.top, builds the updates |
 | `radio/personal.py` | calendar (.ics) events and birthdays |
 | `radio/jingles.py` | composes and synthesizes the jingles (no samples) |

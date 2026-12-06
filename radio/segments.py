@@ -16,6 +16,7 @@ def _cond(code) -> str:
     return WMO.get(int(code or 0), "mixed conditions")
 
 log = logging.getLogger("radio.segments")
+ON_TIME_CHANCE = 0.4  # how often a segment that waited for the song but is still on time says so
 
 
 
@@ -27,6 +28,7 @@ class SegmentWriter:
         self.sports = None  # set by __main__ when live football is configured
         self.personal = None  # calendar, set by __main__
         self.kugo = None  # Kugo's journey, set by __main__
+        self.features = None  # daily features (Pokémon, anime, pop culture, holo), set by __main__
 
     def phrases(self) -> Phrases:
         return Phrases(DEFAULT_PHRASES, self.cfg["phrases"], self.state.setdefault("phrase_memory", {}))
@@ -42,16 +44,22 @@ class SegmentWriter:
         }
 
     async def write(self, rule: dict, when: datetime, prev_song=None, next_song=None,
-                    upcoming: list[dict] | None = None, next_segment: dict | None = None) -> tuple[list[str], list[str]]:
-        """Returns (paragraphs, headline keys to mark as read)."""
+                    upcoming: list[dict] | None = None, next_segment: dict | None = None,
+                    opening: dict | None = None) -> tuple[list[str], list[str]]:
+        """Returns (paragraphs, headline keys to mark as read).
+
+        `opening` = {"mode": "duck" | "after_song", "start": datetime}: how the segment comes on air,
+        so it can say "we interrupt this song..." or "we're two minutes late...". The time it
+        speaks is the real one (start), not the scheduled one."""
         P = self.phrases()
-        ctx = self._ctx(when)
+        ctx = self._ctx(opening["start"] if opening else when)
         paragraphs: list[str] = []
         used_keys: list[str] = []
         self._used = used_keys  # so one segment never reads the same story in two blocks
         self._used_titles: list[str] = []
         content = 0  # blocks with real content (not just greetings)
         has_coming_up = any(i["type"] == "coming_up" for i in rule["_items"])
+        news_left = sum(1 for i in rule["_items"] if i["type"] == "news")
         for item in rule["_items"]:
             kind = item["type"]
             if random.random() > float(item.get("chance", 1.0)):  # a block can be "sometimes"
@@ -73,7 +81,8 @@ class SegmentWriter:
                     paragraphs += await self._sun(P, when, item)
                     content += 1
                 elif kind == "news":
-                    paras, keys = await self._news(P, item, ctx)
+                    news_left -= 1
+                    paras, keys = await self._news(P, item, ctx, last=news_left == 0)
                     paragraphs += paras
                     used_keys += keys
                     content += bool(keys)
@@ -96,6 +105,18 @@ class SegmentWriter:
                     line = await self._time_to_sunset(P, when, item, ctx)
                     if line:
                         paragraphs.append(line)
+                elif kind in ("pokemon_of_day", "anime_of_day", "popculture", "holo"):
+                    if self.features:
+                        from .formats import airing
+                        part = int(item["part"]) if "part" in item else airing(rule, when)
+                        if kind == "holo":
+                            lines = await self.features.holo(P, when, part, ctx, item)
+                        else:
+                            fn = {"pokemon_of_day": self.features.pokemon, "anime_of_day": self.features.anime,
+                                  "popculture": self.features.popculture}[kind]
+                            lines = await fn(P, when, part, ctx)
+                        paragraphs += lines
+                        content += bool(lines)
                 elif kind in ("kugo", "kugo_arrival"):
                     if self.kugo:
                         memory = self.state.setdefault("kugo", {})
@@ -120,6 +141,11 @@ class SegmentWriter:
                     log.warning("segment '%s': unknown block type '%s'", rule["name"], kind)
             except Exception as e:
                 log.warning("segment '%s': block '%s' failed: %s", rule["name"], kind, e)
+        if opening and content:
+            line = self._opening(P, rule, when, opening, ctx, says_time=any(
+                i["type"] in ("greeting", "time") for i in rule["_items"]))
+            if line:
+                paragraphs.insert(0, line[:1].upper() + line[1:])
         paragraphs = [self._clean(p) for p in paragraphs if p and speech.split_voice(p)[1].strip()]
         if not content:
             return [], []
@@ -131,6 +157,26 @@ class SegmentWriter:
         if voice is None:
             return speech.clean(text)
         return speech.with_voice(speech.clean(text, speech.voice_lang(voice)[:2]), voice)
+
+    @staticmethod
+    def segment_name(rule: dict) -> str:
+        return rule.get("announce_as") or (rule["name"] if rule["name"].lower().startswith("the ")
+                                           else "the " + rule["name"].lower())
+
+    def _opening(self, P: Phrases, rule: dict, when: datetime, opening: dict, ctx: dict, says_time: bool) -> str:
+        """First line of a scheduled segment: cutting into the song on time, or late after waiting for it."""
+        args = {**ctx, "segment": self.segment_name(rule)}
+        suffix = "" if says_time else "_time"  # a greeting or time check will give the time anyway
+        if opening["mode"] == "duck":
+            return P.pick("opening_interrupt" + suffix, **args)
+        late = int((opening["start"] - when).total_seconds() // 60)
+        if late >= 1:
+            args["late"] = "a minute" if late == 1 else speech.duration(late)
+            args["late_adj"] = "one-minute" if late == 1 else (speech.num(late) + "-minute" if late < 60 else "long")
+            return P.pick("opening_late" + suffix, **args)
+        if random.random() < ON_TIME_CHANCE:
+            return P.pick("opening_on_time" + suffix, **args)
+        return ""
 
     # ---- blocks --------------------------------------------------------
     def _song_list(self, P: Phrases, songs: list[dict]) -> str:
@@ -196,8 +242,7 @@ class SegmentWriter:
             return ""
         if seg and item.get("mention_segments", True):
             rule = seg["rule"]
-            name = rule.get("announce_as") or (rule["name"] if rule["name"].lower().startswith("the ")
-                                                 else "the " + rule["name"].lower())
+            name = self.segment_name(rule)
             t = datetime.fromtimestamp(seg["time"], self.cfg.tz)
             args = {**ctx, "segment": name, "seg_time": speech.clock(t.hour, t.minute, self.cfg["station"]["clock"])}
             k = seg["songs_before"]
@@ -280,7 +325,7 @@ class SegmentWriter:
             out.append(line)
         return out
 
-    async def _news(self, P: Phrases, item, ctx) -> tuple[list[str], list[str]]:
+    async def _news(self, P: Phrases, item, ctx, last: bool = True) -> tuple[list[str], list[str]]:
         feed = item["feed"]
         meta = self.cfg["feeds"][feed]
         topic = item.get("topic") or meta.get("topic") or feed.replace("_", " ")
@@ -323,7 +368,7 @@ class SegmentWriter:
             for i, h in enumerate(extra):
                 prefix = "" if i == 0 else P.pick(f"news_next_{lang}") if f"news_next_{lang}" in P.table else ""
                 out.append(speech.with_voice(f"{prefix} {speech.clean(h['title'], lang)}".strip(), voice))
-        outro = P.pick("news_outro", topic=topic, **ctx)
+        outro = P.pick("news_outro", topic=topic, **ctx) if last else ""  # sign off only after the last topic
         if outro:
             out.append(outro)
         return out, [h["key"] for h in heads + extra]

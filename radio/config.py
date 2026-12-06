@@ -52,6 +52,8 @@ DEFAULTS: dict = {
     "transitions": {
         "segment_timing": "fade",
         "fade_out_seconds": 4,
+        "duck_seconds": 1.5,
+        "duck_volume": 0.15,
         "min_song_seconds": 45,
         "gap_seconds": 0.4,
     },

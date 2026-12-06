@@ -7,6 +7,7 @@ leaves, ffmpeg is stopped after a short grace period and the CPU goes back to id
 from __future__ import annotations
 
 import asyncio
+import os
 import collections
 import logging
 import time
@@ -14,6 +15,10 @@ import time
 import numpy as np
 
 from .navidrome import redact
+
+TALKOVER_DUCK = 0.3   # song volume while the voice talks over it (about -10 dB)
+TALKOVER_RISE = 2.0   # seconds to come up to full volume after the voice
+DUCK_VOLUME = 0.15    # song volume under a segment with timing: duck (about -16 dB)
 
 log = logging.getLogger("radio.stream")
 
@@ -179,13 +184,48 @@ class Broadcaster:
         if fade > 0:
             st = max(0.0, length - fade)
             filters.append(f"afade=t=out:st={st:.3f}:d={min(fade, length):.3f}")
-        filters.append("apad")
         src_pos = offset + float(item.get("src_offset", 0))
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
         if src_pos > 0.05:
             cmd += ["-ss", f"{src_pos:.3f}"]
-        cmd += ["-i", self._input(item), "-vn", "-af", ",".join(filters),
-                "-t", f"{length:.6f}", "-f", "s16le", "-ar", str(RATE), "-ac", "2", "pipe:1"]
+        cmd += ["-i", self._input(item)]
+        if item.get("duck_out"):
+            # right on time for the next segment: drop to the background level by the end of this item
+            d, g = float(item["duck_out"]), float(item.get("duck_volume", DUCK_VOLUME))
+            span = item["end"] - item["start"]
+            filters.append(f"volume=eval=frame:volume='1-{1 - g:.3f}*clip((t+{offset:.3f}-{span - d:.3f})/{d:.3f},0,1)'")
+        second = None  # (input, seek, filters): a second sound mixed in under or over this one
+        ov = item.get("overlay")
+        if ov and src_pos < float(ov["len"]) - 0.05 and os.path.exists(ov["file"]):
+            # the end of the announcement is still talking: the song starts quietly underneath,
+            # then comes up to full volume once the voice is done
+            over, duck, rise = float(ov["len"]), TALKOVER_DUCK, TALKOVER_RISE
+            T = f"(t+{src_pos:.3f})"
+            gain = (f"if(lt({T},{over:.3f}),{duck}*min(1,{T}/1.2),"
+                    f"min(1,{duck}+(1-{duck})*({T}-{over:.3f})/{rise}))")
+            filters.append(f"volume=eval=frame:volume='{gain}'")
+            second = (ov["file"], float(ov["from"]) + src_pos, [])
+        un = item.get("underlay")
+        if un and offset < float(un["len"]) - 0.5:
+            # the song that was playing carries on quietly under the voice, fading out at its end
+            # or when the voice is done, whichever comes first
+            left = float(un["len"]) - offset
+            fo = min(2.5, left)
+            second = (self._input({"kind": "song", "song": un["song"]}), float(un["from"]) + offset,
+                      [f"volume={float(un['gain']):.3f}", f"atrim=duration={left:.3f}",
+                       f"afade=t=out:st={left - fo:.3f}:d={fo:.3f}"])
+        if second:
+            path, seek, extra = second
+            fmt = f"aformat=sample_fmts=fltp:sample_rates={RATE}:channel_layouts=stereo"
+            if seek > 0.05:
+                cmd += ["-ss", f"{seek:.3f}"]
+            cmd += ["-i", path]
+            graph = (f"[0:a]{','.join([fmt] + filters)}[m];[1:a]{','.join([fmt] + extra)}[x];"
+                     f"[m][x]amix=inputs=2:duration=first:normalize=0,apad[out]")
+            cmd += ["-filter_complex", graph, "-map", "[out]"]
+        else:
+            cmd += ["-vn", "-af", ",".join(filters + ["apad"])]
+        cmd += ["-t", f"{length:.6f}", "-f", "s16le", "-ar", str(RATE), "-ac", "2", "pipe:1"]
         dec = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE,
                                                    stderr=asyncio.subprocess.PIPE)
         done = 0  # samples sent for this item

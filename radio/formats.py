@@ -1,0 +1,651 @@
+"""Daily features, each aired three times a day with the same subject and new content every time:
+
+  pokemon_of_day   PokéAPI: who it is, then size/abilities/habitat, then evolution and rarity; Pokédex entries throughout
+  anime_of_day     AniList: anime one day, manga the next; spoiler-free premise, details, then curiosities (Wikipedia)
+  popculture       a game, film, cartoon, comic, band, J-pop or K-pop artist (rotating by day), from Wikidata
+                   (famous ones) and Wikipedia (what it is, then curiosities, never the plot)
+  holo             a hololive member of the day from the Virtual YouTuber Wiki: profile, trivia, latest happenings;
+                   plus birthdays and a hololive headline
+
+Subjects are chosen by date, so every airing of the day talks about the same one, and a restart changes nothing.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import re
+import time
+from datetime import date, datetime
+from pathlib import Path
+
+import aiohttp
+
+from . import speech
+
+log = logging.getLogger("radio.formats")
+UA = {"User-Agent": "VitruaRadio/1.0 (personal internet radio; https://vitrua.top)"}
+EPOCH = date(2026, 1, 1)
+
+REGIONS = {"generation-i": "Kanto", "generation-ii": "Johto", "generation-iii": "Hoenn", "generation-iv": "Sinnoh",
+           "generation-v": "Unova", "generation-vi": "Kalos", "generation-vii": "Alola", "generation-viii": "Galar",
+           "generation-ix": "Paldea"}
+STAT_NAMES = {"hp": "HP", "attack": "Attack", "defense": "Defense", "special-attack": "Special Attack",
+              "special-defense": "Special Defense", "speed": "Speed"}
+FORMAT_WORDS = {"TV": "TV series", "TV_SHORT": "short TV series", "MOVIE": "film", "SPECIAL": "special", "OVA": "OVA",
+                "ONA": "web series", "MUSIC": "music video", "MANGA": "manga", "NOVEL": "light novel", "ONE_SHOT": "one-shot manga"}
+SOURCE_WORDS = {"ORIGINAL": "an original story", "MANGA": "a manga", "LIGHT_NOVEL": "a light novel", "NOVEL": "a novel",
+                "VISUAL_NOVEL": "a visual novel", "VIDEO_GAME": "a video game", "WEB_NOVEL": "a web novel",
+                "GAME": "a game", "WEB_MANGA": "a web manga"}
+
+# Pop culture categories, one per day in this order. Wikidata classes; min = how famous (Wikipedia languages).
+POP_CATEGORIES = [
+    ("game", "a video game", "?item wdt:P31 wd:Q7889 .", 40),
+    ("film", "a film", "?item wdt:P31 wd:Q11424 .", 60),
+    ("cartoon", "a cartoon", "?item wdt:P31 wd:Q117467246 .", 20),
+    ("comic", "a comic", "VALUES ?cls { wd:Q14406742 wd:Q21191134 wd:Q3297186 wd:Q725377 wd:Q1114461 } ?item wdt:P31 ?cls .", 25),
+    ("band", "a band", "?item wdt:P31 wd:Q5741069 .", 22),
+    ("jpop", "a J-pop artist", "?item wdt:P136 wd:Q131578 . { ?item wdt:P27 wd:Q17 } UNION { ?item wdt:P495 wd:Q17 } "
+                                "UNION { ?item wdt:P740 ?place . ?place wdt:P17 wd:Q17 }", 12),
+    ("kpop", "a K-pop artist", "?item wdt:P136 wd:Q213665 . { ?item wdt:P27 wd:Q884 } UNION { ?item wdt:P495 wd:Q884 } "
+                               "UNION { ?item wdt:P740 ?place . ?place wdt:P17 wd:Q884 }", 15),
+]
+
+# Wikipedia sections never used for curiosities (spoilers, lists, references).
+SKIP_SECTIONS = re.compile(r"plot|synopsis|story|summary|ending|episode|characters?|cast|chapters?|volumes?|track|"
+                           r"discography|filmography|members|references|notes|see also|external|further|bibliography|"
+                           r"sources|citations|personnel|awards and nominations|accolades|list", re.I)
+INTERESTING = re.compile(r"\b(first|only|record|best[- ]selling|most|largest|longest|highest|million|billion|award|won|"
+                         r"originally|inspired|named after|nicknamed|based on|famous|iconic|cameo|secret|accidentally|"
+                         r"rejected|almost|nearly|unusual|banned|guinness|tribute|reference|easter egg|influenced|"
+                         r"popular|sold|grossed|debut|youngest|oldest|fastest|biggest|legendary|cult)\b", re.I)
+# Weaker hints of a good story: behind the scenes, how it was made, what it left behind.
+STORY = re.compile(r"\b(designed|composed|recorded|filmed|shot on|wrote|written|created|voiced|adapted|parod\w*|homage|"
+                   r"remake|sequel|spin-?off|museum|statue|stamp|asteroid|species|festival|fans?|crew|improvis\w*|"
+                   r"dubbed|translated|censor\w*|controvers\w*|joke|prank|bet|mistake|delay\w*|scrapped|cut|"
+                   r"real-life|true story|travel\w*|replica|exhibit\w*|anniversary|tour)\b", re.I)
+# At most THEME_MAX curiosities about the same kind of thing.
+THEMES = {
+    "money": re.compile(r"\b(grossed|gross|box office|revenue|sales|sold|copies|units|earn\w*|budget|profit\w*|"
+                        r"million|billion|dollars?|\$|€|£|¥|chart\w*|certified|platinum|gold)\b|[$€£¥]\s?\d", re.I),
+    "awards": re.compile(r"\b(awards?|won|nominat\w*|oscars?|academy|grammy|emmy|prize|honou?r\w*)\b", re.I),
+}
+THEME_MAX = 2
+PER_SECTION = 2
+
+
+
+def day_number(d: date) -> int:
+    return (d - EPOCH).days
+
+
+def pick_of_day(items: list, d: date, salt: str):
+    """Same item all day; no repeats until the whole list has been used (a fixed shuffled order)."""
+    if not items:
+        return None
+    order = list(range(len(items)))
+    random.Random(salt).shuffle(order)
+    return items[order[day_number(d) % len(items)]]
+
+
+def airing(rule: dict, when: datetime) -> int:
+    """0, 1 or 2: which of the day's three airings this is (by the segment's own list of times)."""
+    minute = when.hour * 60 + when.minute
+    times = [m for m in rule.get("_at") or []]
+    if minute in times:
+        return times.index(minute) % 3
+    later = [i for i, m in enumerate(times) if m <= minute]
+    return (later[-1] if later else 0) % 3
+
+
+ABBREV = re.compile(r"\b(No|Nos|St|Mr|Mrs|Ms|Dr|Prof|Jr|Sr|vs|Vol|Ch|Ep|Feat|ft|Inc|Ltd|Co|Mt|U\.S|U\.K|e\.g|i\.e|approx|ca)\.$", re.I)
+
+
+def unbracket(text: str) -> str:
+    """Drop (asides): pronunciations, native spellings, dates, which don't work read aloud."""
+    for _ in range(3):
+        text = re.sub(r"\s*\([^()]*\)", "", text)
+    return re.sub(r"\s+([,.;:!?])", r"\1", text)
+
+
+def sentences(text: str) -> list[str]:
+    text = re.sub(r"\s+", " ", text or "").strip()
+    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])", text)
+    out: list[str] = []
+    for p in (p.strip() for p in parts):
+        if not p:
+            continue
+        if out and ABBREV.search(out[-1]):
+            out[-1] += " " + p  # "No. 1" is not the end of a sentence
+        else:
+            out.append(p)
+    return out
+
+
+def first_sentences(text: str, n: int = 2, max_chars: int = 380) -> str:
+    out = ""
+    for s in sentences(text)[:n]:
+        if out and len(out) + len(s) > max_chars:
+            break
+        out = (out + " " + s).strip()
+    return out
+
+
+def clean_wikitext(t: str) -> str:
+    """MediaWiki markup -> plain sentences."""
+    t = re.sub(r"<ref[^>]*/>", "", t or "")
+    t = re.sub(r"<ref[^>]*>.*?</ref>", "", t, flags=re.S)
+    t = re.sub(r"<!--.*?-->", "", t, flags=re.S)
+
+    def template(m):
+        parts = [p.strip() for p in m.group(1).split("|")]
+        name = parts[0].lower()
+        if name == "height":
+            cm = next((p.split("=", 1)[1] for p in parts[1:] if p.startswith("cm=")), "")
+            return f"{cm} centimetres" if cm else ""
+        if name in ("w", "wp", "wikipedia", "nihongo", "lang", "ruby"):
+            plain = [p for p in parts[1:] if "=" not in p]
+            return plain[-1] if plain else ""
+        return ""
+    for _ in range(6):  # innermost templates first, nested ones on later passes
+        new = re.sub(r"\{\{([^{}]*)\}\}", template, t)
+        if new == t:
+            break
+        t = new
+    t = re.sub(r"\[\[(?:File|Image|Category):[^\]]*\]\]", "", t, flags=re.I)
+    t = re.sub(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", r"\1", t)
+    t = re.sub(r"\[https?://\S+\s+([^\]]+)\]", r"\1", t)
+    t = re.sub(r"\[https?://\S+\]", "", t)
+    t = re.sub(r"'{2,}", "", t)
+    t = re.sub(r"<br\s*/?>", ", ", t, flags=re.I)
+    t = re.sub(r"<[^>]+>", "", t)
+    t = t.replace("&nbsp;", " ").replace("&amp;", "&")
+    t = re.sub(r"[ \t]+", " ", t)
+    return t.strip()
+
+
+def wiki_section(wikitext: str, name: str) -> str:
+    """Raw text of a == Section == (any level), up to the next heading of the same or higher level."""
+    m = re.search(r"^(=+)\s*" + re.escape(name) + r"\s*\1\s*$", wikitext, re.M)
+    if not m:
+        return ""
+    level = len(m.group(1))
+    rest = wikitext[m.end():]
+    nxt = re.search(r"^={1,%d}[^=].*?=+\s*$" % level, rest, re.M)
+    return rest[:nxt.start()] if nxt else rest
+
+
+def wiki_field(wikitext: str, name: str) -> str:
+    m = re.search(r"^\|\s*" + re.escape(name) + r"\s*=\s*(.*)$", wikitext, re.M)
+    return clean_wikitext(m.group(1)).strip(" ,") if m else ""
+
+
+def readable(s: str, max_len: int = 260) -> bool:
+    """Short enough to read aloud and free of leftover markup."""
+    return (30 <= len(s) <= max_len and "http" not in s
+            and s.count("(") == s.count(")") and s.count('"') % 2 == 0
+            and not re.search(r"[{}\[\]|=]", s) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]", s))
+
+
+class Features:
+    def __init__(self, cfg, sources, data_dir: str):
+        self.cfg = cfg
+        self.sources = sources
+        self.cache_file = Path(data_dir) / "features-cache.json"
+        self._mem: dict[str, tuple[float, object]] = {}
+        self._session: aiohttp.ClientSession | None = None
+        try:
+            self._disk = json.loads(self.cache_file.read_text())
+        except Exception:
+            self._disk = {}
+
+    def _s(self) -> aiohttp.ClientSession:
+        if self._session is None:
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60), headers=UA)
+        return self._session
+
+    async def close(self):
+        if self._session:
+            await self._session.close()
+
+    async def _get(self, url: str, **params) -> dict:
+        async with self._s().get(url, params=params or None) as r:
+            r.raise_for_status()
+            return await r.json(content_type=None)
+
+    async def _post(self, url: str, body: dict) -> dict:
+        async with self._s().post(url, json=body) as r:
+            r.raise_for_status()
+            return await r.json(content_type=None)
+
+    async def _cached(self, key: str, ttl: float, fetch, disk: bool = False):
+        hit = self._mem.get(key)
+        if hit and time.time() - hit[0] < ttl:
+            return hit[1]
+        if disk and key in self._disk and time.time() - self._disk[key][0] < ttl:
+            self._mem[key] = tuple(self._disk[key])
+            return self._disk[key][1]
+        value = await fetch()
+        self._mem[key] = (time.time(), value)
+        if disk:
+            self._disk[key] = [time.time(), value]
+            try:
+                self.cache_file.write_text(json.dumps(self._disk))
+            except Exception as e:
+                log.warning("couldn't save the features cache: %s", e)
+        return value
+
+    # ---- Wikipedia helpers (shared) ------------------------------------
+    async def wiki_article(self, title: str) -> dict:
+        """{'title', 'lead', 'sections': {name: text}} from the plain-text extract of an English Wikipedia page."""
+        async def fetch():
+            d = await self._get("https://en.wikipedia.org/w/api.php", action="query", prop="extracts", explaintext="1",
+                                exsectionformat="wiki", redirects="1", titles=title, format="json")
+            page = next(iter(d.get("query", {}).get("pages", {}).values()), {})
+            text = page.get("extract") or ""
+            parts = re.split(r"\n(={2,})\s*(.*?)\s*\1\n", "\n" + text)
+            out = {"title": page.get("title", title), "lead": parts[0].strip(), "sections": {}}
+            current = ""
+            for i in range(1, len(parts) - 2, 3):
+                level, name, body = parts[i], parts[i + 1], parts[i + 2]
+                if len(level) == 2:
+                    current = name
+                key = name if len(level) == 2 else f"{current} / {name}"
+                out["sections"][key] = body.strip()
+            return out
+        return await self._cached(f"wiki:{title}", 86400, fetch)
+
+    @staticmethod
+    def curiosities(article: dict, limit: int = 6) -> list[str]:
+        """Interesting, short, spoiler-free sentences from outside the plot/cast/list sections.
+
+        Spread across the article: at most two per top-level section (production, reception,
+        legacy...), the best of every section first, and only a couple about money or sales,
+        so a box-office-heavy article doesn't turn into six revenue facts."""
+        by_section: dict[str, list[tuple[float, int, str]]] = {}
+        order = 0
+        for name, body in article.get("sections", {}).items():
+            if SKIP_SECTIONS.search(name):
+                continue
+            top = name.split(" / ")[0]
+            for s in sentences(unbracket(body)):
+                if not readable(s, 240):
+                    continue
+                score = (len(INTERESTING.findall(s)) + 0.5 * min(2, len(STORY.findall(s)))
+                         + (0.5 if re.search(r"\d", s) else 0) - (0.5 if THEMES["money"].search(s) else 0))
+                if score >= 1:
+                    order += 1
+                    by_section.setdefault(top, []).append((score, order, s))
+        for found in by_section.values():
+            found.sort(key=lambda x: (-x[0], x[1]))
+        out, seen, theme = [], set(), {}
+
+        def allowed(s: str) -> bool:
+            return s[:40] not in seen and all(theme.get(k, 0) < THEME_MAX for k, rx in THEMES.items() if rx.search(s))
+
+        # rounds: every section gives its best allowed sentence, best sections first; then a second round
+        for _ in range(PER_SECTION):
+            picks = []
+            for top, found in by_section.items():
+                best = next((x for x in found if allowed(x[2])), None)
+                if best:
+                    picks.append((best, top))
+            picks.sort(key=lambda p: (-p[0][0], p[0][1]))
+            for (score, _, s), top in picks:
+                if not allowed(s):  # an earlier pick in this round used up its theme
+                    continue
+                seen.add(s[:40])
+                for k, rx in THEMES.items():
+                    if rx.search(s):
+                        theme[k] = theme.get(k, 0) + 1
+                by_section[top] = [x for x in by_section[top] if x[2] != s]
+                out.append(s)
+                if len(out) >= limit:
+                    return out
+        return out
+
+    async def wiki_search(self, query: str, must_contain: str) -> str:
+        d = await self._get("https://en.wikipedia.org/w/api.php", action="query", list="search",
+                            srsearch=query, srlimit="5", format="json")
+        want = set(re.findall(r"[a-z0-9]+", must_contain.lower()))
+        for hit in d.get("query", {}).get("search", []):
+            words = set(re.findall(r"[a-z0-9]+", hit["title"].lower()))
+            if want and len(want & words) >= max(1, len(want) // 2):
+                return hit["title"]
+        return ""
+
+    # ---- Pokémon of the day ---------------------------------------------
+    async def pokemon_data(self, d: date) -> dict:
+        async def fetch():
+            count = (await self._get("https://pokeapi.co/api/v2/pokemon-species", limit="1")).get("count", 1025)
+            n = pick_of_day(list(range(1, count + 1)), d, "pokemon")
+            sp = await self._get(f"https://pokeapi.co/api/v2/pokemon-species/{n}")
+            pk = await self._get(f"https://pokeapi.co/api/v2/pokemon/{n}")
+            chain = await self._get(sp["evolution_chain"]["url"]) if sp.get("evolution_chain") else {}
+            names = {x["language"]["name"]: x["name"] for x in sp.get("names", [])}
+            pretty = lambda s: s.replace("-", " ").title()  # noqa: E731
+            entries, seen = [], set()
+            for f in sp.get("flavor_text_entries", []):
+                if f["language"]["name"] != "en":
+                    continue
+                t = re.sub(r"­\s*", "", f["flavor_text"])
+                t = re.sub(r"\s+", " ", t).replace("POKéMON", "Pokémon").replace("POKé BALL", "Poké Ball").strip()
+                t = re.sub(r"\b([A-Z]{3,})\b", lambda m: m.group(1).title(), t)  # old games wrote names in CAPS
+                if t.lower() not in seen:
+                    seen.add(t.lower())
+                    entries.append(t)
+            random.Random(f"entries-{d}").shuffle(entries)
+            prev = sp.get("evolves_from_species") or {}
+            nxt: list[str] = []
+
+            def walk(node):
+                if node["species"]["name"] == sp["name"]:
+                    nxt.extend(pretty(c["species"]["name"]) for c in node.get("evolves_to", []))
+                for c in node.get("evolves_to", []):
+                    walk(c)
+            if chain.get("chain"):
+                walk(chain["chain"])
+            stats = {s["stat"]["name"]: s["base_stat"] for s in pk.get("stats", [])}
+            best = max(stats, key=stats.get) if stats else ""
+            return {
+                "number": n, "name": names.get("en") or pretty(sp["name"]),
+                "japanese": names.get("roomaji") or names.get("ja-Hrkt") or "",
+                "genus": next((g["genus"] for g in sp.get("genera", []) if g["language"]["name"] == "en"), ""),
+                "types": [t["type"]["name"] for t in pk.get("types", [])],
+                "region": REGIONS.get(sp.get("generation", {}).get("name", ""), ""),
+                "height": pk.get("height", 0) / 10, "weight": pk.get("weight", 0) / 10,
+                "abilities": [pretty(a["ability"]["name"]) for a in pk.get("abilities", []) if not a["is_hidden"]],
+                "hidden": [pretty(a["ability"]["name"]) for a in pk.get("abilities", []) if a["is_hidden"]],
+                "habitat": (sp.get("habitat") or {}).get("name", "").replace("-", " "),
+                "legendary": sp.get("is_legendary"), "mythical": sp.get("is_mythical"), "baby": sp.get("is_baby"),
+                "capture_rate": sp.get("capture_rate"), "prev": pretty(prev["name"]) if prev else "", "next": nxt,
+                "best_stat": STAT_NAMES.get(best, best), "best_value": stats.get(best, 0), "entries": entries,
+            }
+        return await self._cached(f"pokemon:{d}", 86400, fetch, disk=True)
+
+    async def pokemon(self, P, when: datetime, part: int, ctx: dict) -> list[str]:
+        p = await self.pokemon_data(when.date())
+        a = {**ctx, "name": p["name"], "number": _num(p["number"]), "genus": p["genus"] or "Pokémon",
+             "types": _and([t.title() for t in p["types"]]), "region": p["region"]}
+        entries = p["entries"] or []
+        out = []
+        if part == 0:
+            out += [P.pick("pokemon_title", **a), P.pick("pokemon_intro" if p["region"] else "pokemon_intro_short", **a)]
+            if p["legendary"] or p["mythical"]:
+                out.append(P.pick("pokemon_mythical" if p["mythical"] else "pokemon_legendary", **a))
+        else:
+            out.append(P.pick("pokemon_again", **a))
+        if part == 1:
+            out.append(P.pick("pokemon_size", height=_measure(p["height"], "metre"),
+                              weight=_measure(p["weight"], "kilogram"), **a))
+            if p["abilities"]:
+                line = P.pick("pokemon_abilities", abilities=_and(p["abilities"]), **a)
+                if p["hidden"]:
+                    line += " " + P.pick("pokemon_hidden", hidden=_and(p["hidden"]), **a)
+                out.append(line)
+            if p["habitat"]:
+                out.append(P.pick("pokemon_habitat", habitat=p["habitat"], **a))
+        if part == 2:
+            if p["prev"]:
+                out.append(P.pick("pokemon_evolves_from", prev=p["prev"], **a))
+            if p["next"]:
+                out.append(P.pick("pokemon_evolves_into", next=_or(p["next"]), **a))
+            if not p["prev"] and not p["next"]:
+                out.append(P.pick("pokemon_no_evolution", **a))
+            if p["best_stat"]:
+                out.append(P.pick("pokemon_stat", stat=p["best_stat"], value=_num(p["best_value"]), **a))
+            if p["capture_rate"] is not None and p["capture_rate"] <= 10:
+                out.append(P.pick("pokemon_rare", **a))
+            if p["japanese"] and p["japanese"].lower() != p["name"].lower() and p["japanese"].isascii():
+                out.append(P.pick("pokemon_japanese", japanese=p["japanese"], **a))
+        if entries:
+            out.append(P.pick("pokemon_entry", entry=entries[part % len(entries)].rstrip("."), **a))
+        out.append(P.pick("pokemon_outro" if part == 2 else "pokemon_bye", **a))
+        return out
+
+    # ---- Anime / manga of the day ---------------------------------------
+    async def anime_data(self, d: date) -> dict:
+        kind = "ANIME" if day_number(d) % 2 == 0 else "MANGA"
+
+        async def fetch():
+            idx = pick_of_day(list(range(600)), d, f"anilist-{kind}")
+            query = """query ($page:Int,$type:MediaType){ Page(page:$page, perPage:50){ media(type:$type,
+              sort:POPULARITY_DESC, isAdult:false, genre_not_in:["Ecchi","Hentai"]){ id title{romaji english}
+              format episodes chapters volumes status startDate{year} source genres averageScore popularity
+              studios(isMain:true){nodes{name}} staff(perPage:6, sort:RELEVANCE){edges{role node{name{full}}}}
+              tags{name rank isGeneralSpoiler isMediaSpoiler isAdult} description(asHtml:false) } } }"""
+            data = await self._post("https://graphql.anilist.co",
+                                    {"query": query, "variables": {"page": idx // 50 + 1, "type": kind}})
+            media = data["data"]["Page"]["media"]
+            m = media[idx % 50] if len(media) > idx % 50 else media[0]
+            title = m["title"].get("english") or m["title"]["romaji"]
+            desc = m.get("description") or ""
+            desc = re.sub(r"~!.*?!~", "", desc, flags=re.S)  # AniList's own spoiler markup
+            desc = re.sub(r"\(Source:[^)]*\)|\[Written by[^\]]*\]|Note:.*", "", desc, flags=re.S)
+            desc = re.sub(r"<br\s*/?>", "\n", desc)
+            desc = re.sub(r"<[^>]+>", "", desc)
+            first_para = next((x.strip() for x in desc.split("\n") if len(x.strip()) > 40), desc.strip())
+            maker = ""
+            for e in (m.get("staff") or {}).get("edges", []):
+                if re.search(r"original creator|story|^original", e["role"], re.I):
+                    maker = e["node"]["name"]["full"]
+                    break
+            tags = [t["name"] for t in m.get("tags", []) if t["rank"] >= 60 and not t["isGeneralSpoiler"]
+                    and not t["isMediaSpoiler"] and not t.get("isAdult")][:3]
+            wiki = await self.wiki_search(f'"{title}" {"anime" if kind == "ANIME" else "manga"}', title)
+            facts = self.curiosities(await self.wiki_article(wiki), 4) if wiki else []
+            return {"kind": kind, "title": title, "synopsis": first_sentences(unbracket(first_para), 3, 420),
+                    "format": FORMAT_WORDS.get(m.get("format") or "", "series"), "year": (m.get("startDate") or {}).get("year"),
+                    "episodes": m.get("episodes"), "chapters": m.get("chapters"), "volumes": m.get("volumes"),
+                    "studio": ((m.get("studios") or {}).get("nodes") or [{}])[0].get("name", ""), "maker": maker,
+                    "source": SOURCE_WORDS.get(m.get("source") or "", ""), "genres": m.get("genres") or [],
+                    "tags": tags, "score": m.get("averageScore"), "status": m.get("status"), "facts": facts}
+        return await self._cached(f"anime:{d}", 86400, fetch, disk=True)
+
+    async def anime(self, P, when: datetime, part: int, ctx: dict) -> list[str]:
+        x = await self.anime_data(when.date())
+        kw = "anime" if x["kind"] == "ANIME" else "manga"
+        a = {**ctx, "title": x["title"], "kind": kw, "format": x["format"], "year": speech.year(x["year"]) if x["year"] else "",
+             "genres": _and([g.lower() for g in x["genres"][:3]])}
+        out = [P.pick(f"{kw}_title" if part == 0 else "anime_again", **a)]
+        if part == 0:
+            out.append(P.pick("anime_intro" if x["year"] else "anime_intro_short", **a))
+            if x["synopsis"]:
+                out.append(P.pick("anime_synopsis", synopsis=x["synopsis"].rstrip("."), **a))
+        elif part == 1:
+            if kw == "anime" and x["studio"]:
+                count = f"{_num(x['episodes'])} episodes" if x["episodes"] and x["episodes"] > 1 else ""
+                out.append(P.pick("anime_studio" if not count else "anime_studio_eps", studio=x["studio"], episodes=count, **a))
+            elif kw == "manga" and x["maker"]:
+                out.append(P.pick("manga_author", author=x["maker"], **a))
+            if x["source"] and kw == "anime":
+                key = "anime_original" if x["source"] == SOURCE_WORDS["ORIGINAL"] else "anime_source"
+                out.append(P.pick(key, source=x["source"], **a))
+            if x["genres"]:
+                out.append(P.pick("anime_genres", **a))
+            if x["tags"]:
+                out.append(P.pick("anime_tags", tags=_and([t.lower() for t in x["tags"]]), **a))
+            if x["score"]:
+                out.append(P.pick("anime_score", score=_num(x["score"]), **a))
+        else:
+            facts = x["facts"]
+            if facts:
+                out += [P.pick("anime_curiosity", fact=f.rstrip("."), **a) for f in facts[:2]]
+            else:
+                out.append(P.pick("anime_recap", **a))
+            out.append(P.pick("anime_recommend", **a))
+        out.append(P.pick("anime_outro" if part == 2 else "anime_bye", **a))
+        return out
+
+    # ---- Pop culture corner ---------------------------------------------
+    async def pop_list(self, cat: tuple) -> list[str]:
+        key, _, where, minimum = cat
+
+        async def fetch():
+            q = (f"SELECT DISTINCT ?article ?links WHERE {{ {where} ?item wikibase:sitelinks ?links . "
+                 f"FILTER(?links >= {minimum}) ?article schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> . }} "
+                 f"ORDER BY DESC(?links) LIMIT 150")
+            d = await self._get("https://query.wikidata.org/sparql", query=q, format="json")
+            titles = []
+            for b in d["results"]["bindings"]:
+                t = b["article"]["value"].split("/wiki/", 1)[1]
+                titles.append(re.sub(r"%([0-9A-F]{2})", lambda m: bytes.fromhex(m.group(1)).decode("latin-1"), t)
+                              .encode("latin-1").decode("utf-8", "replace").replace("_", " "))
+            return titles
+        return await self._cached(f"pop:{key}", 7 * 86400, fetch, disk=True)
+
+    async def pop_data(self, d: date) -> dict:
+        cat = POP_CATEGORIES[day_number(d) % len(POP_CATEGORIES)]
+
+        async def fetch():
+            title = pick_of_day(await self.pop_list(cat), d, f"pop-{cat[0]}")
+            art = await self.wiki_article(title)
+            lead = first_sentences(unbracket(art["lead"]), 2, 360)
+            return {"category": cat[1], "title": re.sub(r"\s*\(.*\)$", "", art["title"]),
+                    "summary": lead, "facts": self.curiosities(art, 5)}
+        return await self._cached(f"popday:{d}", 86400, fetch, disk=True)
+
+    async def popculture(self, P, when: datetime, part: int, ctx: dict) -> list[str]:
+        x = await self.pop_data(when.date())
+        a = {**ctx, "title": x["title"], "category": x["category"]}
+        out = [P.pick("pop_title" if part == 0 else "pop_again", **a)]
+        facts = x["facts"]
+        if part == 0:
+            out.append(P.pick("pop_intro", **a))
+            if x["summary"]:
+                out.append(P.pick("pop_summary", summary=x["summary"].rstrip("."), **a))
+        else:
+            chosen = facts[(part - 1) * 2:(part - 1) * 2 + 2] or facts[:1]
+            out += [P.pick("pop_curiosity", fact=f.rstrip("."), **a) for f in chosen]
+            if not chosen and x["summary"]:
+                out.append(P.pick("pop_summary", summary=x["summary"].rstrip("."), **a))
+        out.append(P.pick("pop_outro" if part == 2 else "pop_bye", **a))
+        return out
+
+    # ---- Holo corner ------------------------------------------------------
+    async def holo_members(self) -> list[dict]:
+        """Current hololive members with their profile, read from the Virtual YouTuber Wiki. Cached a week."""
+        base = "https://virtualyoutuber.fandom.com/api.php"
+
+        async def fetch():
+            titles, cont = [], {}
+            while True:
+                d = await self._get(base, action="query", generator="categorymembers", gcmtitle="Category:Hololive",
+                                    gcmnamespace="0", gcmlimit="100", prop="categories", cllimit="max", format="json", **cont)
+                for p in d.get("query", {}).get("pages", {}).values():
+                    cats = {c["title"].split(":", 1)[1] for c in p.get("categories", [])}
+                    if ("Hololive" in cats and "Female" in cats and "Retired" not in cats
+                            and any(c.startswith("Debuted in") for c in cats)):
+                        titles.append(p["title"])
+                if "continue" not in d:
+                    break
+                cont = {k: v for k, v in d["continue"].items()}
+            members = []
+            year = str(datetime.now().year)
+            for t in sorted(set(titles)):
+                try:
+                    wt = (await self._get(base, action="parse", page=t, prop="wikitext", format="json"))["parse"]["wikitext"]["*"]
+                except Exception as e:
+                    log.info("holo profile %s: %s", t, e)
+                    continue
+                profile = clean_wikitext(wiki_section(wt, "Profile"))
+                profile = re.sub(r'^"[^"]*"\s*', "", profile).strip()  # the greeting quote
+                trivia = [clean_wikitext(m) for m in re.findall(r"^\*(?!\*)\s*(.+)$", wiki_section(wt, "Trivia"), re.M)]
+                events = [clean_wikitext(x) for x in re.split(r"\n\s*\n", wiki_section(wt, year)) if x.strip()]
+                members.append({
+                    "name": t, "birthday": wiki_field(wt, "birthday"), "fans": wiki_field(wt, "fan_name"),
+                    "debut": re.sub(r"^[A-Za-z]+:\s*", "", wiki_field(wt, "debut_date")),
+                    "profile": first_sentences(profile, 2, 300),
+                    "personality": first_sentences(unbracket(clean_wikitext(wiki_section(wt, "Personality"))), 2, 320),
+                    "trivia": [first_sentences(unbracket(x), 2, 260) for x in trivia],
+                    "events": [first_sentences(unbracket(x), 2, 280) for x in events],
+                })
+                await asyncio.sleep(0.3)  # be gentle with the wiki
+            return members
+        return await self._cached("holo:members", 7 * 86400, fetch, disk=True)
+
+    async def holo(self, P, when: datetime, part: int, ctx: dict, item: dict) -> list[str]:
+        members = await self.holo_members()
+        if not members:
+            return []
+        today = f"{when.day} {when.strftime('%B')}"
+        born_today = [m["name"] for m in members if m["birthday"].strip().lower() == today.lower()]
+        m = pick_of_day(members, when.date(), "holomem")
+        a = {**ctx, "name": m["name"]}
+        out = [P.pick("holo_title" if part == 0 else "holo_again", **a)]
+        if born_today and part in (0, 2):
+            out.append(P.pick("holo_birthday_today", who=_and(born_today), **a))
+        good = lambda xs: [x for x in xs if x and readable(x, 300)]  # noqa: E731
+        if part == 0:
+            out.append(P.pick("holo_member", **a))
+            if m["profile"] and readable(m["profile"], 300):
+                out.append(P.pick("holo_profile", profile=m["profile"].rstrip("."), **a))
+            if m["personality"] and readable(m["personality"], 340):
+                out.append(P.pick("holo_personality", text=m["personality"].rstrip("."), **a))
+            facts = []
+            if m["debut"]:
+                facts.append(P.pick("holo_debut", debut=_date_words(m["debut"]), **a))
+            if m["fans"]:
+                facts.append(P.pick("holo_fans", fans=re.sub(r"\s*\(.*?\)", "", m["fans"]), **a))
+            if m["birthday"]:
+                facts.append(P.pick("holo_birthday_info", birthday=m["birthday"], **a))
+            out += facts[:2]
+        elif part == 1:
+            trivia = good(m["trivia"])
+            random.Random(f"trivia-{when.date()}").shuffle(trivia)
+            out += [P.pick("holo_trivia", fact=t.rstrip("."), **a) for t in trivia[:2]]
+            if not trivia and m["profile"]:
+                out.append(P.pick("holo_profile", profile=m["profile"].rstrip("."), **a))
+        else:
+            events = good(m["events"])[-2:]
+            out += [P.pick("holo_event", event=e.rstrip("."), **a) for e in events]
+            if not events:
+                trivia = good(m["trivia"])
+                if trivia:
+                    out.append(P.pick("holo_trivia", fact=trivia[-1].rstrip("."), **a))
+            feeds = (self.cfg["feeds"].get(item.get("feed", "hololive")) or {}).get("feeds")
+            if feeds and self.sources:
+                heads = await self.sources.headlines(feeds, 1, {}, 72)
+                if heads:
+                    out.append(P.pick("holo_news", headline=speech.clean(heads[0]["title"]).rstrip("."), **a))
+        out.append(P.pick("holo_outro" if part == 2 else "holo_bye", **a))
+        return out
+
+
+# ---- small speech helpers -------------------------------------------------
+def _num(n) -> str:
+    n = int(n)
+    if n < 1000:
+        return speech.num(n)
+    th, rest = divmod(n, 1000)
+    return speech.num(th) + " thousand" + (" " + speech.num(rest) if rest else "")
+
+
+def _measure(x: float, unit: str) -> str:
+    whole, dec = int(x), int(round((x - int(x)) * 10))
+    if dec == 10:
+        whole, dec = whole + 1, 0
+    if whole == 0 and dec:
+        return f"zero point {speech.num(dec)} {unit}s"
+    words = speech.num(whole) + (f" point {speech.num(dec)}" if dec else "")
+    return f"{words} {unit}" + ("" if whole == 1 and not dec else "s")
+
+
+def _and(items: list[str]) -> str:
+    items = [i for i in items if i]
+    if len(items) <= 2:
+        return " and ".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _or(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " or " + items[-1]
+
+
+def _date_words(s: str) -> str:
+    """'2019/07/17' -> 'July 2019'."""
+    m = re.match(r"(\d{4})[/-](\d{1,2})", s.strip())
+    if m:
+        return f"{speech.MONTHS[int(m.group(2)) - 1]} {m.group(1)}"
+    return s

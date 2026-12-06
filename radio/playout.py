@@ -113,6 +113,12 @@ class Planner:
                     self.state["fired"].pop(it["slot"], None)
                 self._delete_file(it)
             self.state["queue"] = []
+            if self.items and self.items[-1].get("talk_over"):
+                self._untalk(self.items[-1])
+            last = self.items[-1] if self.items else None
+            if last and last.get("duck_out"):
+                last.pop("duck_out")
+                last["end"] = last["start"] + float(last["song"]["duration"]) - float(last.get("src_offset", 0))
             # look for the dropped segments' times again, plus anything after what stays
             kept_end = self.items[-1]["end"] if self.items else None
             slot_times = [it["slot_time"] for it in dropped if it.get("slot_time")]
@@ -139,8 +145,29 @@ class Planner:
 
     def _add(self, item: dict) -> dict:
         item.setdefault("id", secrets.token_hex(4))
+        last = self.items[-1] if self.items else None
+        if last and last.get("talk_over") and not last.get("talk_over_to"):
+            if item["kind"] == "song" and abs(item["start"] - last["end"]) < 0.01:
+                over = float(last["talk_over"])
+                item["overlay"] = {"file": last["file"], "from": round(last["end"] - last["start"], 3), "len": over}
+                last["talk_over_to"] = item["id"]
+            else:  # not followed by a song after all: let the announcement play to its end
+                self._untalk(last)
+                if item["start"] < last["end"]:
+                    shift = last["end"] - item["start"]
+                    item["start"] += shift
+                    item["end"] += shift
         self.items.append(item)
         return item
+
+    def _untalk(self, seg: dict) -> None:
+        """Give a talk-over segment its full length back and take its tail off the next song."""
+        over = float(seg.pop("talk_over", 0) or 0)
+        seg["end"] += over
+        to = seg.pop("talk_over_to", None)
+        for it in self.items:
+            if to and it.get("id") == to:
+                it.pop("overlay", None)
 
     def _local(self, t: float) -> datetime:
         return datetime.fromtimestamp(t, self.cfg.tz)
@@ -162,11 +189,24 @@ class Planner:
         if slots:
             T = slots[0][1]
             # a segment can insist on waiting for the song to end (timing: after_song), e.g. the Kugo update
-            timing = "after_song" if any(_timing(r, tr) == "after_song" for r, _, _ in slots) else tr["segment_timing"]
+            # duck: right on time, the song goes on quietly under the voice (e.g. the morning news); it wins
+            # over the others, which then simply follow it
+            timings = {_timing(r, tr) for r, _, _ in slots}
+            timing = "duck" if "duck" in timings else "after_song" if "after_song" in timings else tr["segment_timing"]
             prev = self._last_song()
-            if T <= cursor:  # its time already came during a segment: speak now, song after
+            under = None
+            if T <= cursor or (timing == "duck" and T - cursor < 3):
+                # its time already came during a segment (or is a moment away): speak now, song after
                 self.state["queue"].insert(0, song)
                 seg_start = cursor
+            elif timing == "duck":
+                duck = float(tr["duck_seconds"])
+                self._add_song(song, cursor, T)
+                self.items[-1]["duck_out"] = min(duck, T - cursor)
+                self.items[-1]["duck_volume"] = float(tr["duck_volume"])
+                under = {"song": song, "from": T - cursor, "left": song["duration"] - (T - cursor),
+                         "gain": float(tr["duck_volume"])}
+                seg_start, prev = T, song
             elif timing == "fade" and T - cursor >= float(tr["min_song_seconds"]):
                 self._add_song(song, cursor, T, fade=float(tr["fade_out_seconds"]))
                 seg_start, prev = T, song
@@ -178,10 +218,23 @@ class Planner:
                 seg_start, prev = end, song
             t = seg_start
             self.state["slots_checked_until"] = max(T, seg_start) + 0.001
+            first = True
             for rule, slot_t, key in slots:
-                seg = await self._segment(rule, t, slot_t, key, prev_song=prev)
+                # the first one says how it comes on air: cutting into the song, or late after it
+                opening = ({"mode": "duck" if under else "after_song", "start": self._local(t)}
+                           if first and timing != "fade" else None)
+                seg = await self._segment(rule, t, slot_t, key, prev_song=prev, opening=opening)
+                first = first and not seg
                 if seg:
                     seg["slot_time"] = slot_t
+                if seg and under:  # the rest of the song, quietly underneath the first segment
+                    seg["underlay"] = dict(under, len=round(min(under.pop("left"), seg["end"] - seg["start"]), 3))
+                    under = None
+                elif under and not seg:  # nothing to say after all: let the song play to its end
+                    last = self.items[-1]
+                    last["end"] += under["left"]
+                    last.pop("duck_out", None)
+                    t, under = last["end"], None
                 if seg:
                     t = seg["end"] + float(tr["gap_seconds"])
             return t
@@ -193,12 +246,15 @@ class Planner:
         """Every-N-songs segments, such as back-announcements."""
         local = self._local(t)
         counters = self.state["counters"]
+        tr = self.cfg["transitions"]
+        # an on-time (duck) segment is about to start: keep the between-songs talk for after it
+        hold = any(_timing(r, tr) == "duck" for r, _, _ in self._slots_between(t, t + HOLD_BEFORE_DUCK))
         for rule in self.cfg["segments"]:
             every = rule.get("every_songs")
             if not every or local.weekday() not in rule["_days"]:
                 continue
             counters[rule["name"]] = counters.get(rule["name"], 0) + 1
-            if counters[rule["name"]] < int(every):
+            if counters[rule["name"]] < int(every) or hold:
                 continue
             counters[rule["name"]] = 0
             if not listening and rule.get("when_idle", "skip") == "skip":
@@ -216,6 +272,11 @@ class Planner:
                                       next_song=upcoming[0] if upcoming else None,
                                       upcoming=upcoming, next_segment=next_seg)
             if seg:
+                over = min(float(rule.get("talk_over") or 0), (seg["end"] - seg["start"]) - 2.0)
+                if over > 0.5:  # the next song starts quietly under the end of the announcement
+                    seg["end"] -= over
+                    seg["talk_over"] = round(over, 3)
+                    return seg["end"]
                 return seg["end"] + float(self.cfg["transitions"]["gap_seconds"])
         return t
 
@@ -250,7 +311,8 @@ class Planner:
         return [(rule, t, key) for idx, t, key, rule in sorted(found) if t == first]
 
     async def _segment(self, rule: dict, start: float, when: float, slot: str | None,
-                       prev_song=None, next_song=None, upcoming=None, next_segment=None) -> dict | None:
+                       prev_song=None, next_song=None, upcoming=None, next_segment=None,
+                       opening: dict | None = None) -> dict | None:
         if rule.get("file") and not rule["_items"]:  # a plain audio file, e.g. a station ID jingle
             try:
                 path = await asyncio.to_thread(self.jingles.resolve, rule["file"])
@@ -263,7 +325,8 @@ class Planner:
                               "artist": self.cfg["station"]["name"], "slot": slot, "text": ""})
         try:
             paragraphs, keys = await self.writer.write(rule, self._local(when), prev_song, next_song,
-                                                       upcoming=upcoming, next_segment=next_segment)
+                                                       upcoming=upcoming, next_segment=next_segment,
+                                                       opening=opening)
             if not paragraphs:
                 log.info("segment '%s' had nothing to say, skipped", rule["name"])
                 return None
@@ -307,6 +370,8 @@ class Planner:
         cur = self.item_at(t_cut)
         flash = {"kind": "segment", "file": path, "title": title, "artist": self.cfg["station"]["name"],
                  "text": "\n".join(paragraphs), "id": secrets.token_hex(4)}
+        if cur is not None and cur.get("talk_over"):
+            self._untalk(cur)
         if cur is None or cur["kind"] == "segment" or cur["end"] - t_cut < 10:
             # between items, during speech, or a song about to end: go right after it
             t_ins = cur["end"] if cur else t_cut
@@ -320,6 +385,7 @@ class Planner:
             orig_end = cur["end"]
             idx = self.items.index(cur)
             rest = dict(cur, id=secrets.token_hex(4))
+            rest.pop("overlay", None)
             cur["end"] = t_cut
             cur["fade_out"] = fade
             flash.update(start=t_cut, end=t_cut + dur)
@@ -472,6 +538,10 @@ class Planner:
         raise RuntimeError(f"could not pick a song from {source}")
 
 
+HOLD_BEFORE_DUCK = 90  # seconds: no "coming up" talk this close to an on-time segment
+
+
 def _timing(rule: dict, transitions: dict) -> str:
-    """fade (cut the song at the segment's time) or after_song (wait for it to end); per segment or global."""
+    """fade (cut the song at the segment's time), duck (on time, the song carries on quietly underneath)
+    or after_song (wait for it to end); per segment or global."""
     return rule.get("timing") or transitions["segment_timing"]

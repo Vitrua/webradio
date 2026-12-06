@@ -18,6 +18,7 @@ from aiohttp import web
 
 from .config import Config
 from .navidrome import Navidrome
+from .formats import Features
 from .kugo import Kugo
 from .personal import Personal
 from .playout import Planner
@@ -46,6 +47,7 @@ async def run() -> None:
     planner.writer.sports = sports
     planner.writer.personal = Personal(cfg)
     planner.writer.kugo = Kugo(cfg)
+    planner.writer.features = Features(cfg, sources, data_dir)
 
     app = build_app(cfg, planner, broadcaster, tts, sports)
     runner = web.AppRunner(app, access_log=None)
@@ -164,6 +166,27 @@ async def check() -> None:
         except Exception as e:
             print(f"kugo: ERROR {e}")
         await kugo.close()
+    kinds = {i["type"] for r in cfg["segments"] for i in r["_items"]}
+    if kinds & {"pokemon_of_day", "anime_of_day", "popculture", "holo"}:
+        feats = Features(cfg, sources, data_dir)
+        today = datetime.now(cfg.tz).date()
+        checks = [("pokemon_of_day", "Pokémon of the day", feats.pokemon_data, lambda x: f"#{x['number']} {x['name']}"),
+                  ("anime_of_day", "anime/manga of the day", feats.anime_data, lambda x: f"{x['kind'].lower()}: {x['title']}"),
+                  ("popculture", "pop culture corner", feats.pop_data, lambda x: f"{x['category']}: {x['title']}")]
+        for kind, label, fn, show in checks:
+            if kind in kinds:
+                try:
+                    print(f"{label}: OK, today it's {show(await fn(today))}")
+                except Exception as e:
+                    print(f"{label}: ERROR {e}")
+        if "holo" in kinds:
+            try:
+                from .formats import pick_of_day
+                members = await feats.holo_members()
+                print(f"holo corner: OK, {len(members)} members; today's: {pick_of_day(members, today, 'holomem')['name']}")
+            except Exception as e:
+                print(f"holo corner: ERROR {e}")
+        await feats.close()
     for cat, meta in cfg["feeds"].items():
         for f in meta["feeds"]:
             url = feed_url(f)

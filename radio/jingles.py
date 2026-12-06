@@ -4,6 +4,11 @@
   auto:upnext      ~2.6 s  soft low chime, before "coming up" announcements
   auto:sports      ~2.5 s  punchy brass stabs and drums, before live football flashes
   auto:station_id  ~5.5 s  riser, big chord and bells, with the station name spoken over it
+  auto:pokemon     ~3 s    8-bit chiptune fanfare (pulse lead, triangle bass, noise drums)
+  auto:anime       ~3.5 s  anime-opening hit: drum fill, brass stabs, sparkling run up
+  auto:popculture  ~3.5 s  retro arcade / synthwave: laser zap, pulsing bass, gated snare
+  auto:holo        ~3.5 s  idol pop: glockenspiel melody, handclaps, sparkle
+  auto:kugo        ~3.5 s  a duck's march: waddling tuba, whistle, and a quack
 
 Anywhere a jingle file is accepted in radio.yaml, "auto:<name>" uses these; a path uses your own file.
 They are generated once into /data/jingles (the station ID again if the name or voice changes).
@@ -25,7 +30,7 @@ import soundfile as sf
 
 log = logging.getLogger("radio.jingles")
 SR = 44100
-NAMES = ("news", "upnext", "sports", "station_id")
+NAMES = ("news", "upnext", "sports", "station_id", "pokemon", "anime", "popculture", "holo", "kugo")
 VERSIONS = {"news": 2, "upnext": 2}  # bump when a design changes, so the new one is composed
 
 
@@ -268,7 +273,212 @@ def _station_id():
     return m.buf, hit + 0.35
 
 
-COMPOSE = {"news": _news, "upnext": _upnext, "sports": _sports, "station_id": _station_id}
+# ---- corner jingles: each sounds like its topic --------------------------------
+def square(f: float, dur: float, duty: float = 0.5, decay: float = 0.4) -> np.ndarray:
+    """8-bit style pulse wave (band-limited, so it doesn't alias)."""
+    t = _t(dur)
+    out = np.zeros_like(t)
+    for k in range(1, 16):
+        if f * k > 12000:
+            break
+        out += (2 / (k * np.pi)) * np.sin(np.pi * k * duty) * np.cos(2 * np.pi * f * k * t)
+    env = np.clip(t / 0.003, 0, 1) * np.exp(-t / decay)
+    env[-int(0.01 * SR):] *= np.linspace(1, 0, int(0.01 * SR))
+    return out * env * 0.5
+
+
+def triangle(f: float, dur: float) -> np.ndarray:
+    t = _t(dur)
+    out = sum(((-1) ** k) / (2 * k + 1) ** 2 * np.sin(2 * np.pi * f * (2 * k + 1) * t) for k in range(6))
+    env = np.clip(t / 0.005, 0, 1)
+    env[-int(0.02 * SR):] *= np.linspace(1, 0, int(0.02 * SR))
+    return out * env * 0.6
+
+
+def chip_noise(dur: float, seed: int = 3, decay: float = 0.05) -> np.ndarray:
+    """NES-like noise drum: sample-and-hold noise."""
+    n = int(dur * SR)
+    held = np.repeat(np.random.default_rng(seed).choice([-1.0, 1.0], n // 8 + 1), 8)[:n]
+    return held * np.exp(-np.arange(n) / SR / decay) * 0.35
+
+
+def glock(f: float, dur: float = 1.6) -> np.ndarray:
+    """Glockenspiel: bright, pure, quick decay."""
+    t = _t(dur)
+    out = np.zeros_like(t)
+    for ratio, amp, d in ((1, 1.0, 0.9), (2.76, 0.35, 0.25), (5.4, 0.15, 0.1), (8.93, 0.08, 0.05)):
+        out += amp * np.sin(2 * np.pi * f * ratio * t) * _env(len(t), 0.001, d)
+    return out * 0.35
+
+
+def clap(seed: int = 4) -> np.ndarray:
+    """Handclap: a few quick noise bursts, high-passed."""
+    n = int(0.25 * SR)
+    rng = np.random.default_rng(seed)
+    out = np.zeros(n)
+    for i, start in enumerate((0, 0.011, 0.022)):
+        s = int(start * SR)
+        burst = np.diff(rng.standard_normal(n - s + 1)) * np.exp(-np.arange(n - s) / SR / (0.012 if i < 2 else 0.08))
+        out[s:] += burst
+    return out * 0.35
+
+
+def zap(dur: float = 0.35) -> np.ndarray:
+    """Arcade laser: a square wave diving in pitch."""
+    t = _t(dur)
+    f = 2400 * np.exp(-t / 0.08) + 180
+    phase = 2 * np.pi * np.cumsum(f) / SR
+    return np.sign(np.sin(phase)) * np.exp(-t / 0.15) * 0.18
+
+
+def sweep_up(dur: float, f0: float = 800, f1: float = 4000) -> np.ndarray:
+    """Sparkly rising glissando of quick bell blips."""
+    out = np.zeros(int(dur * SR) + SR)
+    steps = 12
+    for i in range(steps):
+        f = f0 * (f1 / f0) ** (i / (steps - 1))
+        blip = glock(f, 0.5) * (0.4 + 0.6 * i / steps)
+        s = int(i * dur / steps * SR)
+        out[s:s + len(blip)] += blip
+    return out[:int(dur * SR) + SR // 2]
+
+
+def gated_snare(seed: int = 7) -> np.ndarray:
+    """80s gated-reverb snare."""
+    n = int(0.32 * SR)
+    noise = np.random.default_rng(seed).standard_normal(n)
+    env = np.ones(n) * 0.55
+    env[:int(0.01 * SR)] = np.linspace(0, 1, int(0.01 * SR))
+    env[-int(0.04 * SR):] = np.linspace(0.55, 0, int(0.04 * SR))
+    t = np.arange(n) / SR
+    return (noise * env * 0.5 + np.sin(2 * np.pi * 200 * t) * np.exp(-t / 0.05) * 0.6) * 0.55
+
+
+def quack(dur: float = 0.28, pitch: float = 520) -> np.ndarray:
+    """A duck quack: nasal buzz gliding down, shaped by two formants."""
+    t = _t(dur)
+    f = pitch * (1.15 - 0.35 * t / dur)
+    phase = 2 * np.pi * np.cumsum(f) / SR
+    buzz = np.zeros_like(t)
+    for k in range(1, 30):
+        buzz += np.sin(k * phase) / k
+    spec = np.fft.rfft(buzz)
+    freqs = np.fft.rfftfreq(len(buzz), 1 / SR)
+    formants = np.exp(-((freqs - 1100) / 280) ** 2) + 0.7 * np.exp(-((freqs - 2500) / 400) ** 2) + 0.15
+    out = np.fft.irfft(spec * formants, len(buzz))
+    env = np.clip(t / 0.015, 0, 1) * np.clip((dur - t) / 0.06, 0, 1)
+    return out / (np.abs(out).max() or 1) * env * 0.55
+
+
+def tuba(f: float, dur: float) -> np.ndarray:
+    t = _t(dur)
+    out = sum(np.sin(2 * np.pi * f * k * t) / k ** 1.3 for k in range(1, 9))
+    env = np.clip(t / 0.03, 0, 1) * np.exp(-t / (dur * 0.9))
+    env[-int(0.03 * SR):] *= np.linspace(1, 0, int(0.03 * SR))
+    return out * env * 0.45
+
+
+def whistle(f: float, dur: float) -> np.ndarray:
+    t = _t(dur)
+    vib = 1 + 0.008 * np.sin(2 * np.pi * 5.5 * t) * np.clip(t / 0.15, 0, 1)
+    noise = np.random.default_rng(11).standard_normal(len(t)) * 0.03
+    env = np.clip(t / 0.04, 0, 1) * np.clip((dur - t) / 0.08, 0, 1)
+    return (np.sin(2 * np.pi * np.cumsum(f * vib) / SR) + noise) * env * 0.3
+
+
+def _pokemon():
+    """Chiptune fanfare in C: pulse lead, triangle bass, noise drums."""
+    m = Mix(3.4)
+    s = 0.125  # sixteenth note at 120 bpm
+    lead = [(0, 72, 1), (1, 76, 1), (2, 79, 1), (3, 84, 3), (6, 83, 1), (7, 84, 1), (8, 86, 2), (10, 88, 6)]
+    for step, note, length in lead:
+        m.add(square(hz(note), length * s + 0.05, 0.25, 0.25 if length < 3 else 0.6), step * s, 0.75)
+    for step, note, length in [(0, 64, 3), (3, 67, 3), (6, 69, 4), (10, 72, 6)]:  # harmony, softer, wider pulse
+        m.add(square(hz(note), length * s, 0.5, 0.5), step * s, 0.3, pan=0.3)
+    for step, note, length in [(0, 48, 3), (3, 43, 3), (6, 45, 4), (10, 48, 6)]:
+        m.add(triangle(hz(note), length * s), step * s, 0.8)
+    for step in (0, 3, 6, 8, 10):
+        m.add(chip_noise(0.15, seed=step, decay=0.04 if step % 2 else 0.09), step * s, 0.6)
+    m.add(square(hz(96), 0.5, 0.125, 0.25), 10 * s + 0.04, 0.25, pan=-0.3)  # high "ding" sparkle
+    return m.buf, 0
+
+
+def _anime():
+    """Anime-opening hit: drum fill, bright brass stab chord, sparkling run up."""
+    m = Mix(3.6)
+    for i in range(8):  # snare fill
+        m.add(snare(0.18, seed=20 + i), i * 0.07, 0.35 + 0.08 * i, pan=-0.2 + 0.05 * i)
+    hit = 0.56
+    m.add(kick(), hit, 1.0)
+    m.add(snare(0.45, seed=30), hit, 0.8)
+    m.add(brass([62, 66, 69, 74], 0.25), hit, 1.0)           # D major stab
+    m.add(brass([64, 67, 71, 76], 0.25), hit + 0.3, 0.9)     # E minor
+    m.add(brass([66, 69, 73, 78], 1.6), hit + 0.6, 1.0)      # F# minor... lifts into
+    m.add(pad([54, 61, 66, 69, 73], 2.2, 0.02, 1.4), hit + 0.6, 0.7)
+    m.add(bass(hz(42), 1.6), hit + 0.6, 0.9)
+    for step in range(4):
+        m.add(kick(), hit + 0.6 + step * 0.3, 0.5)
+    m.add(sweep_up(0.7, 1200, 5200), hit + 0.62, 0.45)
+    return m.buf, 0
+
+
+def _popculture():
+    """Retro arcade / synthwave: laser zap, pulsing saw bass, gated snare, synth chord."""
+    m = Mix(3.8)
+    m.add(zap(), 0.0, 1.0, pan=-0.4)
+    m.add(zap(0.3), 0.18, 0.7, pan=0.4)
+    start = 0.45
+    eighth = 0.15  # 200 bpm feel
+    bassline = [45, 45, 57, 45, 48, 48, 60, 48, 43, 43, 55, 43, 45, 45, 57, 45]
+    for i, n in enumerate(bassline):
+        m.add(brass([n], eighth * 0.9), start + i * eighth, 0.55)
+    for i in range(0, 16, 4):
+        m.add(kick(), start + i * eighth, 0.8)
+        m.add(gated_snare(seed=i), start + (i + 2) * eighth, 0.7)
+    m.add(pad([57, 64, 69, 72, 76], 2.6, 0.3, 2.0), start, 0.6)
+    for i, n in enumerate([81, 84, 88, 93]):  # arpeggio on top
+        m.add(square(hz(n), 0.18, 0.25, 0.12), start + 1.2 + i * eighth, 0.3, pan=0.2)
+    return m.buf, 0
+
+
+def _holo():
+    """Idol pop: glockenspiel melody, handclaps, warm chord, rising sparkle."""
+    m = Mix(3.6)
+    m.add(sweep_up(0.6, 1500, 4500), 0.0, 0.4)
+    start = 0.55
+    beat = 0.25  # 120 bpm quarter = 0.5, eighth = 0.25
+    melody = [(0, 79), (1, 81), (2, 84), (3, 86), (4, 88), (6, 86), (7, 91)]
+    for step, n in melody:
+        m.add(glock(hz(n), 1.4), start + step * beat, 0.8, pan=0.15)
+        m.add(epiano(hz(n - 12), 1.2), start + step * beat, 0.25, pan=-0.15)
+    for step in (1, 3, 5, 7):
+        m.add(clap(seed=step), start + step * beat, 0.6, pan=0.1)
+    for step in (0, 2, 4, 6):
+        m.add(kick(), start + step * beat, 0.5)
+    m.add(pad([60, 64, 67, 71, 74], 2.6, 0.05, 1.6), start, 0.55)   # Cmaj9
+    m.add(bass(hz(36), 2.0), start, 0.6)
+    m.add(glock(hz(96), 1.6), start + 7 * beat + 0.1, 0.25)
+    return m.buf, 0
+
+
+def _kugo():
+    """A duck's march: waddling tuba bass, a cheerful whistle, and a quack."""
+    m = Mix(3.8)
+    beat = 0.32
+    for i, n in enumerate([36, 43, 36, 43, 38, 45, 43, 36]):  # oom-pah waddle
+        m.add(tuba(hz(n), beat * 0.8), i * beat, 0.9)
+        m.add(snare(0.08, seed=40 + i), i * beat + beat / 2, 0.15)
+    for start, n, length in [(0.0, 72, 0.3), (0.32, 76, 0.3), (0.64, 79, 0.62), (1.28, 77, 0.3),
+                             (1.6, 74, 0.3), (1.92, 76, 0.62)]:
+        m.add(whistle(hz(n), length), start, 0.7, pan=0.2)
+    m.add(quack(0.26, 560), 2.6, 0.9, pan=-0.2)
+    m.add(quack(0.22, 600), 2.95, 0.7, pan=-0.2)
+    m.add(glock(hz(84), 1.0), 2.6, 0.2)
+    return m.buf, 0
+
+
+COMPOSE = {"news": _news, "upnext": _upnext, "sports": _sports, "station_id": _station_id,
+           "pokemon": _pokemon, "anime": _anime, "popculture": _popculture, "holo": _holo, "kugo": _kugo}
 
 
 def _master(buf: np.ndarray, out: str, target: float = -16.0) -> None:

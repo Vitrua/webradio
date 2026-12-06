@@ -28,6 +28,17 @@ def num(n: int) -> str:
     return str(n)
 
 
+def year(y: int) -> str:
+    """1998 -> 'nineteen ninety-eight', 2010 -> 'twenty ten', 2005 -> 'two thousand and five'."""
+    y = int(y)
+    if 2000 <= y < 2010:
+        return "two thousand" + (f" and {num(y - 2000)}" if y > 2000 else "")
+    hi, lo = divmod(y, 100)
+    if lo == 0:
+        return f"{num(hi)} hundred"
+    return f"{num(hi)} {'oh ' + num(lo) if lo < 10 else num(lo)}"
+
+
 def ordinal(n: int) -> str:
     if n in _ORD:
         return _ORD[n]
@@ -101,14 +112,17 @@ def clean(text: str, lang: str = "en") -> str:
     """Strip markup and symbols that TTS reads badly."""
     t = html.unescape(_TAG.sub(" ", text or ""))
     t = _URL.sub("", t)
+    t = re.sub(r"(\d)\s*[–—-]\s*(\$?\d)", r"\1 to \2", t)  # ranges: 300–400 -> 300 to 400
     for a, b in _SYMBOLS.get(lang, _SYMBOLS["en"]).items():
         t = t.replace(a, b)
     t = (t.replace("|", ",").replace("–", ",").replace("—", ",").replace("«", "\"").replace("»", "\"")
          .replace("\u2019", "'").replace("\u2018", "'").replace("“", "\"").replace("”", "\""))
     t = re.sub(r"[\[\]{}#*_~^]", "", t)
     t = "".join(ch for ch in t if ch.isprintable() and ord(ch) < 0x2600)  # drop emoji
+    t = re.sub(r"([!?])\.", r"\1", t)            # "Angel Beats!." -> "Angel Beats!"
+    t = re.sub(r"\.([\"'])\.", r".\1", t)        # 'Scab.".' -> 'Scab."'
     t = _SPACE.sub(" ", t).strip().rstrip(":;,").strip()
-    if t and t[-1] not in ".!?":
+    if t and t[-1] not in ".!?" and not re.search(r"[.!?][\"')]$", t):
         t += "."
     return t
 
