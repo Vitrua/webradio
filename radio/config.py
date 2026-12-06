@@ -48,7 +48,7 @@ DEFAULTS: dict = {
         "weekday": [{"from": "00:00", "source": {"random": True}}],
         "weekend": [{"from": "00:00", "source": {"random": True}}],
     },
-    "rotation": {"avoid_repeat_songs": 40, "avoid_repeat_artist": 4},
+    "rotation": {"avoid_repeat_songs": 40, "avoid_repeat_artist": 4, "max_song_minutes": 15, "min_song_seconds": 0},
     "transitions": {
         "segment_timing": "fade",
         "fade_out_seconds": 4,

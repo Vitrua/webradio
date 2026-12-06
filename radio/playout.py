@@ -334,11 +334,18 @@ class Planner:
             songs = []
             for n in names:
                 songs += await self.nav.playlist(n)
-            return songs
-        if source.get("starred"):
-            return await self.nav.starred()
-        genre = source.get("genre")
-        return await self.nav.random(genre=genre, size=60)
+        elif source.get("starred"):
+            songs = await self.nav.starred()
+        else:
+            songs = await self.nav.random(genre=source.get("genre"), size=60)
+        rot = self.cfg["rotation"]
+        longest = float(source.get("max_song_minutes", rot.get("max_song_minutes") or 0)) * 60
+        shortest = float(source.get("min_song_seconds", rot.get("min_song_seconds") or 0))
+        if longest:
+            songs = [s for s in songs if s["duration"] <= longest]
+        if shortest:
+            songs = [s for s in songs if s["duration"] >= shortest]
+        return songs
 
     async def _take_song(self, source: dict) -> dict:
         pending = self.state.get("pending")

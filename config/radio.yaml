@@ -64,6 +64,9 @@ programming:
 rotation:
   avoid_repeat_songs: 40       # a song can't come back within this many songs
   avoid_repeat_artist: 4       # nor the same artist within this many
+  max_song_minutes: 15         # skip longer songs (DJ mixes, full albums...); 0 = no limit
+  min_song_seconds: 0          # skip shorter tracks (intros, skits); 0 = no limit
+                               # both can also be set on a single source: { playlist: "Jazz", max_song_minutes: 25 }
 
 transitions:
   segment_timing: fade         # fade: the song fades out right at the segment's time
