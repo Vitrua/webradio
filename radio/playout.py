@@ -39,6 +39,7 @@ class Planner:
         self.levels = Levels(cfg, nav, self.data / "levels.json")
         self.countdowns: list[dict] = []  # calendar events marked "radio countdown", refreshed while planning
         self._warming: asyncio.Task | None = None
+        self._listening = True
         self._songs: dict[str, dict] = {}
         self._lock = asyncio.Lock()
         self.last_error = ""
@@ -84,6 +85,7 @@ class Planner:
     # ---- planning ------------------------------------------------------
     async def extend(self, listening: bool) -> None:
         async with self._lock:
+            self._listening = listening
             now = time.time()
             self._prune(now)
             items = self.items
@@ -110,10 +112,15 @@ class Planner:
                 log.error("planning stopped: %s (will retry)", e)
             self.save()
 
-    async def replan(self) -> None:
-        """Forget everything not yet on air (after a config change)."""
+    def planned_idle(self) -> bool:
+        """Is something coming up that was planned while nobody listened (so without announcements)?"""
+        now = time.time()
+        return any(it.get("idle") for it in self.items if it["start"] > now + 20)
+
+    async def replan(self, after: float | None = None) -> None:
+        """Forget everything not yet on air (after a config change, or when a listener arrives)."""
         async with self._lock:
-            keep_until = time.time() + 10
+            keep_until = after or time.time() + 10
             dropped = [it for it in self.items if it["start"] > keep_until]
             self.state["items"] = [it for it in self.items if it["start"] <= keep_until]
             for it in dropped:
@@ -153,6 +160,8 @@ class Planner:
 
     def _add(self, item: dict) -> dict:
         item.setdefault("id", secrets.token_hex(4))
+        if not self._listening:
+            item["idle"] = True
         last = self.items[-1] if self.items else None
         if last and last.get("talk_over") and not last.get("talk_over_to"):
             if item["kind"] == "song" and abs(item["start"] - last["end"]) < 0.01:
@@ -260,6 +269,8 @@ class Planner:
         self._add_song(song, cursor, end)
         t = await self._after_song(song, end, listening)
         xf = float(tr.get("crossfade_seconds") or 0)
+        if xf > 0 and song.get("xfade"):
+            xf = float(song["xfade"])  # measured: from where this song starts fading out
         if t == end and xf > 0 and song["duration"] > 3 * xf:
             # straight into the next song: the two overlap, this one fading out as the next fades in
             last = self.items[-1]

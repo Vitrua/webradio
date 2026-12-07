@@ -77,7 +77,8 @@ transitions:
                                # duck: right at the segment's time, the song carries on quietly under the
                                #       voice until it ends (or fades out when the voice is done)
   fade_out_seconds: 4
-  crossfade_seconds: 5         # songs blend into each other: the last 5 s of one under the start of the next (0 = off)
+  crossfade_seconds: 5         # songs blend: the next starts where the last one fades out (measured, 1.5-10 s;
+                               # this value is used for songs that couldn't be measured). 0 = no crossfades
   duck_seconds: 1.5            # duck: how quickly the song drops to the background
   duck_volume: 0.15            # duck: song volume under the voice (0.15 is about -16 dB)
   min_song_seconds: 45         # if less than this would play before a segment, play the segment first

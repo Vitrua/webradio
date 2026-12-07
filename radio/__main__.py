@@ -86,7 +86,7 @@ async def run() -> None:
             if cfg.reload_if_changed():
                 nav.update(cfg["navidrome"])
                 await planner.replan()
-            await planner.extend(listening=bool(broadcaster.listeners))
+            await planner.extend(listening=broadcaster.listening())
             tts.maybe_unload(float(cfg["voice"]["keep_loaded_seconds"]))
             _cleanup(planner)
         except Exception:

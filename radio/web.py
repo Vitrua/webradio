@@ -135,8 +135,15 @@ def build_app(cfg, planner, broadcaster, tts, sports=None) -> web.Application:
             headers["icy-metaint"] = str(METAINT)
         resp = web.StreamResponse(headers=headers)
         await resp.prepare(request)
+        was_listening = broadcaster.listening()
         lst = broadcaster.add(icy)
         log.info("listener joined (%d now)", len(broadcaster.listeners))
+        if not was_listening and planner.planned_idle():
+            # the next minutes were planned for nobody (no announcements): plan them again, for you
+            async def relisten():
+                await planner.replan(after=time.time() + 20)
+                await planner.extend(True)
+            asyncio.create_task(relisten())
         try:
             while True:
                 try:
@@ -251,7 +258,7 @@ def build_app(cfg, planner, broadcaster, tts, sports=None) -> web.Application:
     @routes.post("/api/replan")
     async def replan(_):
         await planner.replan()
-        asyncio.create_task(planner.extend(bool(broadcaster.listeners)))
+        asyncio.create_task(planner.extend(broadcaster.listening()))
         return web.json_response({"ok": True})
 
     @routes.post("/api/preview/{name}")

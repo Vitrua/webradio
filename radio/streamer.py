@@ -21,11 +21,19 @@ TALKOVER_RISE = 2.0   # seconds to come up to full volume after the voice
 DUCK_VOLUME = 0.15    # song volume under a segment with timing: duck (about -16 dB)
 
 
+def _same(a: tuple, b: tuple) -> bool:
+    """Same item, same start and end (to the millisecond), same fade: the prefetched decoder fits."""
+    return a[0] == b[0] and abs(a[1] - b[1]) < 0.01 and abs(a[2] - b[2]) < 0.001 and a[3] == b[3]
+
+
 def _gain_filter(db: float) -> str:
     """Bring a song to the station's music loudness; a raised one gets a limiter so it can't clip."""
     if db > 0:
         return f"volume={db:.2f}dB,alimiter=limit=0.95:level=disabled"
     return f"volume={db:.2f}dB"
+
+LISTENING_GRACE = 20 * 60  # plan as if someone listens for this long after the last one left
+PREFETCH_SECONDS = 6  # start the next item's decoder this long before the current one ends
 
 log = logging.getLogger("radio.stream")
 
@@ -49,6 +57,8 @@ class Broadcaster:
         self.planner = planner
         self.cfg = cfg
         self.listeners: set[Listener] = set()
+        self._pre = None  # (key, process): the next item's decoder, started before the current one ends
+        self.last_listener = 0.0  # when someone was last connected
         self.task: asyncio.Task | None = None
         self._stop_timer: asyncio.TimerHandle | None = None
         self.burst: collections.deque[bytes] = collections.deque()
@@ -61,7 +71,12 @@ class Broadcaster:
         return int(self.cfg["station"]["bitrate"])
 
     # ---- listeners -----------------------------------------------------
+    def listening(self, within: float = LISTENING_GRACE) -> bool:
+        """Someone is connected, or was a moment ago (phone apps drop and reconnect the stream)."""
+        return bool(self.listeners) or time.time() - self.last_listener < within
+
     def add(self, icy: bool) -> Listener:
+        self.last_listener = time.time()
         lst = Listener(icy)
         for chunk in self.burst:
             lst.queue.put_nowait(chunk)
@@ -74,6 +89,7 @@ class Broadcaster:
         return lst
 
     def remove(self, lst: Listener) -> None:
+        self.last_listener = time.time()
         self.listeners.discard(lst)
         if not self.listeners and self.task and not self._stop_timer:
             grace = float(self.cfg["station"]["idle_shutdown_seconds"])
@@ -116,6 +132,9 @@ class Broadcaster:
             log.exception("stream pipeline crashed")
         finally:
             reader.cancel()
+            if self._pre and self._pre[1].returncode is None:
+                self._pre[1].kill()
+            self._pre = None
             if enc.returncode is None:
                 enc.kill()
             await enc.wait()
@@ -181,6 +200,75 @@ class Broadcaster:
         """Decode one item from `offset` seconds in. If the planner shortens the item while it plays
         (a live flash), stop at the new end with a quick fade done here on the PCM."""
         planned_end = item["end"]
+        pre, self._pre = self._pre, None
+        if pre and pre[1].returncode is None and _same(pre[0], (item.get("id"), t0, planned_end, bool(fade_in))):
+            dec = pre[1]  # started a few seconds ago, already open and decoding: no gap
+        else:
+            if pre and pre[1].returncode is None:
+                pre[1].kill()
+                await pre[1].wait()
+            dec = await self._spawn(item, t0, offset, fade_in)
+        prefetched = False
+        done = 0  # samples sent for this item
+
+        def target() -> int:
+            return max(0, int(round((item["end"] - t0) * RATE)))
+
+        try:
+            while done < target():
+                if not prefetched and target() - done < PREFETCH_SECONDS * RATE:
+                    prefetched = True
+                    await self._prefetch(item)
+                want = min(CHUNK // FRAME, target() - done)
+                try:
+                    data = await dec.stdout.readexactly(want * FRAME)
+                except asyncio.IncompleteReadError as e:
+                    data = e.partial
+                data = data[:len(data) // FRAME * FRAME]
+                if not data:
+                    break
+                end = target()
+                n = len(data) // FRAME
+                if item["end"] != planned_end:  # cut short while playing: fade out by hand
+                    fade_n = int(float(item.get("fade_out") or 2.0) * RATE)
+                    pos = np.arange(done, done + n)
+                    gain = np.clip((end - pos) / max(1, fade_n), 0.0, 1.0)
+                    if gain.min() < 1.0:
+                        pcm = np.frombuffer(data, dtype=np.int16).reshape(-1, 2).astype(np.float32)
+                        data = (pcm * gain[:, None]).astype(np.int16).tobytes()
+                if done + n > end:
+                    n = end - done
+                    data = data[:n * FRAME]
+                done += n
+                await write(data)
+        finally:
+            if dec.returncode is None:
+                dec.kill()
+            _, err = await dec.communicate()
+            if err and err.strip():
+                log.warning("decoder: %s", redact(err.decode(errors="replace").strip())[:300])
+        # a broken source must not shift the clock: fill the rest of its slot with silence
+        while done < target():
+            n = min(CHUNK // FRAME, target() - done)
+            await write(b"\0" * (n * FRAME))
+            done += n
+
+    async def _prefetch(self, item: dict) -> None:
+        """Start the decoder of whatever follows this item, so it's open and ready when this one ends."""
+        nxt = self.planner.item_at(item["end"] + 0.001)
+        if not nxt or abs(nxt["start"] - item["end"]) > 0.01:
+            return
+        try:
+            proc = await self._spawn(nxt, nxt["start"], 0.0, False)
+        except Exception as e:
+            log.warning("prefetch: %s", e)
+            return
+        if self._pre and self._pre[1].returncode is None:
+            self._pre[1].kill()
+        self._pre = ((nxt.get("id"), nxt["start"], nxt["end"], False), proc)
+
+    async def _spawn(self, item: dict, t0: float, offset: float, fade_in: bool):
+        planned_end = item["end"]
         length = planned_end - t0
         filters = []
         if item.get("fade_in") and offset < 0.05:
@@ -211,9 +299,10 @@ class Broadcaster:
             over = float(ov["len"])
             T = f"(t+{pos:.3f})"
             if ov.get("song"):
-                # crossfade: the previous song's last seconds fade out while this one fades in
+                # crossfade: this song comes in at full strength (a short fade so it doesn't click)
+                # over the previous song's fade-out, which is eased down to silence
                 prev = ov["song"]
-                gain = f"sin(PI/2*min(1,{T}/{over:.3f}))"
+                gain = f"min(1,{T}/0.3)"
                 left = over - pos
                 tail = ([_gain_filter(float(prev["gain_db"]))] if prev.get("gain_db") else []) + [
                     f"atrim=duration={left:.3f}",
@@ -255,45 +344,5 @@ class Broadcaster:
         else:
             cmd += ["-vn", "-af", ",".join(filters + ["apad"])]
         cmd += ["-t", f"{length:.6f}", "-f", "s16le", "-ar", str(RATE), "-ac", "2", "pipe:1"]
-        dec = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE,
-                                                   stderr=asyncio.subprocess.PIPE)
-        done = 0  # samples sent for this item
-
-        def target() -> int:
-            return max(0, int(round((item["end"] - t0) * RATE)))
-
-        try:
-            while done < target():
-                want = min(CHUNK // FRAME, target() - done)
-                try:
-                    data = await dec.stdout.readexactly(want * FRAME)
-                except asyncio.IncompleteReadError as e:
-                    data = e.partial
-                data = data[:len(data) // FRAME * FRAME]
-                if not data:
-                    break
-                end = target()
-                n = len(data) // FRAME
-                if item["end"] != planned_end:  # cut short while playing: fade out by hand
-                    fade_n = int(float(item.get("fade_out") or 2.0) * RATE)
-                    pos = np.arange(done, done + n)
-                    gain = np.clip((end - pos) / max(1, fade_n), 0.0, 1.0)
-                    if gain.min() < 1.0:
-                        pcm = np.frombuffer(data, dtype=np.int16).reshape(-1, 2).astype(np.float32)
-                        data = (pcm * gain[:, None]).astype(np.int16).tobytes()
-                if done + n > end:
-                    n = end - done
-                    data = data[:n * FRAME]
-                done += n
-                await write(data)
-        finally:
-            if dec.returncode is None:
-                dec.kill()
-            _, err = await dec.communicate()
-            if err and err.strip():
-                log.warning("decoder: %s", redact(err.decode(errors="replace").strip())[:300])
-        # a broken source must not shift the clock: fill the rest of its slot with silence
-        while done < target():
-            n = min(CHUNK // FRAME, target() - done)
-            await write(b"\0" * (n * FRAME))
-            done += n
+        return await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE)

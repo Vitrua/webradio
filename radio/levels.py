@@ -16,11 +16,13 @@ from pathlib import Path
 
 log = logging.getLogger("radio.levels")
 
-VERSION = 1
+VERSION = 2
 SILENCE_DB = -50      # quieter than this counts as silence
 MIN_SILENCE = 0.4     # seconds
 MAX_TRIM_START = 10.0  # never skip more than this at the start (a quiet intro is music)
 MAX_TRIM_END = 30.0    # nor more than this at the end (hidden tracks after a long silence get cut)
+OUTRO_DROP = 6.0       # LU below the song's loudness: from here on the song is fading out
+MIN_OVERLAP, MAX_OVERLAP = 1.5, 10.0  # seconds the next song overlaps this one's ending
 
 
 class Levels:
@@ -61,12 +63,15 @@ class Levels:
             if end - start > 20:
                 song["start_at"] = round(start, 3)
                 song["duration"] = round(end - start, 3)
+                if info.get("fade_start") is not None:
+                    # the next song comes in where this one starts fading out
+                    song["xfade"] = round(min(MAX_OVERLAP, max(MIN_OVERLAP, end - float(info["fade_start"]))), 2)
         return song
 
     async def _measure(self, song: dict) -> dict | None:
         src = song.get("file") or self.nav.stream_url(song["id"])
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-threads", "1", "-i", src, "-vn",
-               "-af", f"ebur128=framelog=quiet,silencedetect=n={SILENCE_DB}dB:d={MIN_SILENCE}",
+               "-af", f"ebur128=framelog=info,silencedetect=n={SILENCE_DB}dB:d={MIN_SILENCE}",
                "-f", "null", "-"]
         try:
             proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL,
@@ -99,8 +104,12 @@ class Levels:
         lufs_v = float(lufs[-1])
         if lufs_v < -70:  # silent or broken file
             return None
+        # short-term loudness (3 s window) over time: the last moment the song is still at full strength
+        frames = [(float(t), float(sv)) for t, sv in re.findall(r"t:\s*([\d.]+)\s+TARGET:.*?S:\s*(-?[\d.]+)", text)]
+        loud = [t for t, sv in frames if sv >= lufs_v - OUTRO_DROP and t <= end]
+        fade_start = round(min(end, max(loud) - 2.0), 3) if loud else None  # S (3 s window) lags behind the drop
         return {"v": VERSION, "lufs": lufs_v, "start": round(max(0.0, start), 3),
-                "end": round(end, 3), "duration": round(dur, 3)}
+                "end": round(end, 3), "duration": round(dur, 3), "fade_start": fade_start}
 
     def save(self) -> None:
         self._dirty = 0
