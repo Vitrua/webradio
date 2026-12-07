@@ -6,6 +6,7 @@ starts with its calendar's emoji ("📅 •Dentist"), which tells personal event
 from __future__ import annotations
 
 import asyncio
+import re
 import logging
 import time
 from datetime import date, datetime, timedelta
@@ -90,9 +91,23 @@ class Personal:
             if end is None:
                 end = start + (timedelta(days=1) if all_day else timedelta(hours=1))
             out.append({"title": title, "category": cat["name"], "type": cat["type"],
-                        "all_day": all_day, "start": start, "end": end})
+                        "all_day": all_day, "start": start, "end": end,
+                        "description": str(ev.get("DESCRIPTION", "") or "")})
         self._ics_cache = (time.time(), out)
         return out
+
+    async def countdowns(self, start: datetime, end: datetime) -> list[dict]:
+        """Timed events marked "radio countdown" (in the title or the description) starting in [start, end].
+
+        The marker is taken out of the name: "Dentist radio countdown" -> "Dentist"."""
+        found = []
+        for e in await self.events():
+            if e["all_day"] or not COUNTDOWN.search(e["title"] + " " + e.get("description", "")):
+                continue
+            if start <= e["start"] <= end:
+                name = COUNTDOWN.sub(" ", e["title"]).strip(" -–—:|()[]·•")
+                found.append({"name": re.sub(r"\s{2,}", " ", name), "start": e["start"]})
+        return sorted(found, key=lambda e: e["start"])
 
     async def on_day(self, day: date, types=("event",)) -> list[dict]:
         found = []
@@ -105,6 +120,9 @@ class Personal:
             elif e["start"].date() == day:
                 found.append(e)
         return sorted(found, key=lambda e: (not e["all_day"], e["start"] if not e["all_day"] else datetime.min.time()))
+
+
+COUNTDOWN = re.compile(r"[#\[(]?\bradio[\s_-]*count[\s_-]*down\b[\])]?", re.I)
 
 
 def _plain(text: str) -> str:

@@ -109,8 +109,11 @@ class Sources:
         return out
 
     async def headlines(self, feeds: list, count: int, seen: dict, max_age_hours: float = 24,
-                        avoid: list[str] | None = None) -> list[dict]:
-        """Newest unseen headlines, taking turns between the feeds of a category."""
+                        avoid: list[str] | None = None, max_sport: int | None = None) -> list[dict]:
+        """Newest unseen headlines, taking turns between the feeds of a category.
+
+        max_sport: at most this many sports stories while there is other news to read (local news
+        about a city shouldn't be all about its hockey team); None = no limit (sports categories)."""
         urls = [feed_url(f) for f in feeds]
         results = await asyncio.gather(*(self._feed(u) for u in urls))
         cutoff = time.time() - max_age_hours * 3600
@@ -120,16 +123,34 @@ class Sources:
             fresh.sort(key=lambda i: -i["ts"])
             lists.append(fresh)
         picked, keys = [], set()
-        while len(picked) < count and any(lists):
-            for lst in lists:
-                while lst and (lst[0]["key"] in keys or
-                               any(_similar(lst[0]["title"], t) for t in [p["title"] for p in picked] + (avoid or []))):
-                    lst.pop(0)
-                if lst and len(picked) < count:
-                    item = lst.pop(0)
-                    keys.add(item["key"])
-                    picked.append(item)
+
+        def ok(item) -> bool:
+            return item["key"] not in keys and not any(
+                _similar(item["title"], t) for t in [p["title"] for p in picked] + (avoid or []))
+
+        for strict in ((True, False) if max_sport is not None else (False,)):
+            pools = [list(lst) for lst in lists]
+            while len(picked) < count and any(pools):
+                for lst in pools:
+                    while lst and (not ok(lst[0]) or (strict and is_sport(lst[0]["title"]) and
+                                                      sum(is_sport(p["title"]) for p in picked) >= max_sport)):
+                        lst.pop(0)
+                    if lst and len(picked) < count:
+                        item = lst.pop(0)
+                        keys.add(item["key"])
+                        picked.append(item)
         return picked
+
+
+SPORT = re.compile(r"\b(hc|fc|ac|afc|sc|ehc|zsc|hockey|football|soccer|basketball|volleyball|tennis|golf|ski(ing|er)?|"
+                   r"cycling|rugby|league|cup|playoffs?|match(es|day)?|derby|goals?|scor(ed|es|ing)|striker|"
+                   r"midfielder|goalkeeper|coach|transfer|season|tournament|championship|serie a|super league|"
+                   r"national league|uefa|fifa|olympic\w*|world cup|grand prix|formula 1|f1|motogp|race|"
+                   r"win(s|ner)?|won|beat|defeat\w*|draw|victory|stadium|fans|squad|player|athlete)\b", re.I)
+
+
+def is_sport(title: str) -> bool:
+    return len(SPORT.findall(title)) >= 1
 
 
 def feed_url(f) -> str:

@@ -84,7 +84,52 @@ class Navidrome:
             "album": s.get("album") or "",
             "duration": float(s["duration"]),
             "file": src,  # None -> streamed from Navidrome
+            "cover": s.get("coverArt") or "",
+            "created": s.get("created") or "",  # when it was added to the library
+            "year": s.get("year") or 0,
+            # ReplayGain from the file's tags (OpenSubsonic), used to play every song at the same loudness
+            "track_gain": (s.get("replayGain") or {}).get("trackGain"),
         }
+
+    async def cover_art(self, cover_id: str, size: int = 600) -> tuple[bytes, str] | None:
+        """Cover image bytes and content type, or None."""
+        if self._session is None:
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+        q = {**self._auth(), "id": cover_id, "size": size}
+        q.pop("f")
+        try:
+            async with self._session.get(f"{self.url}/rest/getCoverArt", params=q) as r:
+                ctype = r.headers.get("Content-Type", "")
+                if r.status != 200 or not ctype.startswith("image/"):
+                    return None
+                return await r.read(), ctype
+        except aiohttp.ClientError:
+            return None
+
+    async def lyrics(self, song: dict) -> dict | None:
+        """{"synced": bool, "lines": [{"start": seconds or None, "text": str}]}, or None.
+
+        The song's embedded or sidecar lyrics (OpenSubsonic getLyricsBySongId, synced when available),
+        else the plain getLyrics by artist and title."""
+        try:
+            data = await self._get("getLyricsBySongId", id=song["id"])
+            sets = (data.get("lyricsList") or {}).get("structuredLyrics") or []
+            sets.sort(key=lambda x: not x.get("synced"))  # synced first
+            for ly in sets:
+                lines = [{"start": (ln["start"] / 1000 if ly.get("synced") and "start" in ln else None),
+                          "text": ln.get("value", "")} for ln in ly.get("line", [])]
+                if any(x["text"].strip() for x in lines):
+                    return {"synced": bool(ly.get("synced")), "lines": lines}
+        except NavidromeError:
+            pass
+        try:
+            data = await self._get("getLyrics", artist=song.get("artist"), title=song.get("title"))
+            text = (data.get("lyrics") or {}).get("value", "")
+            if text.strip():
+                return {"synced": False, "lines": [{"start": None, "text": t} for t in text.splitlines()]}
+        except NavidromeError:
+            pass
+        return None
 
     async def _cached(self, key: str, ttl: float, fetch) -> list[dict]:
         hit = self._cache.get(key)
@@ -110,6 +155,33 @@ class Navidrome:
         async def fetch():
             return (await self._get("getStarred2")).get("starred2", {}).get("song", [])
         return await self._cached("starred", 900, fetch)
+
+    async def library(self) -> list[dict]:
+        """Every song in the library (search3 with an empty query, 500 at a time). Cached 6 hours."""
+        async def fetch():
+            out, offset = [], 0
+            while True:
+                data = await self._get("search3", query="", songCount=500, songOffset=offset,
+                                       artistCount=0, albumCount=0)
+                page = (data.get("searchResult3") or {}).get("song", [])
+                out += page
+                if len(page) < 500 or offset > 200_000:
+                    return out
+                offset += 500
+        return await self._cached("library", 6 * 3600, fetch)
+
+    async def genre(self, genre: str) -> list[dict]:
+        """Every song of a genre, 500 at a time. Cached 6 hours."""
+        async def fetch():
+            out, offset = [], 0
+            while True:
+                data = await self._get("getSongsByGenre", genre=genre, count=500, offset=offset)
+                page = (data.get("songsByGenre") or {}).get("song", [])
+                out += page
+                if len(page) < 500 or offset > 100_000:
+                    return out
+                offset += 500
+        return await self._cached(f"genre:{genre}", 6 * 3600, fetch)
 
     async def random(self, genre: str | None = None, size: int = 100) -> list[dict]:
         data = await self._get("getRandomSongs", size=size, genre=genre)

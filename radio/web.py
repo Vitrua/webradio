@@ -84,16 +84,23 @@ def _public(item: dict | None, now: float) -> dict | None:
     out = {k: item.get(k) for k in ("id", "kind", "title", "artist", "start", "end")}
     if item["kind"] == "song":
         out["album"] = item["song"].get("album", "")
+        out["year"] = item["song"].get("year") or None
+        out["cover"] = f"art/{item['song']['cover']}" if item["song"].get("cover") else None
+        out["song_id"] = item["song"].get("id")
+        out["src_offset"] = float(item.get("src_offset", 0))
     else:
         out["text"] = item.get("text", "")
     out["elapsed"] = max(0.0, now - item["start"])
     return out
 
 
-def _icy_block(title: str | None) -> bytes:
+def _icy_block(title: str | None, url: str = "") -> bytes:
     if title is None:
         return b"\0"
-    meta = f"StreamTitle='{title.replace(chr(39), '')}';".encode("utf-8")[:4000]
+    meta = f"StreamTitle='{title.replace(chr(39), '')}';"
+    if url:  # many players show this picture (the song's cover) next to the title
+        meta += f"StreamUrl='{url.replace(chr(39), '')}';"
+    meta = meta.encode("utf-8")[:4000]
     blocks = -(-len(meta) // 16)
     return bytes([blocks]) + meta.ljust(blocks * 16, b"\0")
 
@@ -119,7 +126,11 @@ def build_app(cfg, planner, broadcaster, tts, sports=None) -> web.Application:
             "Cache-Control": "no-cache, no-store",
             "icy-name": cfg["station"]["name"],
             "icy-br": str(cfg["station"]["bitrate"]),
+            "icy-genre": "Various",
+            "icy-description": "Personal radio with music from Navidrome",
         }
+        if cfg["station"].get("public_url"):
+            headers["icy-url"] = cfg["station"]["public_url"]
         if icy:
             headers["icy-metaint"] = str(METAINT)
         resp = web.StreamResponse(headers=headers)
@@ -146,7 +157,7 @@ def build_app(cfg, planner, broadcaster, tts, sports=None) -> web.Application:
                         lst.since_meta = 0
                         item = broadcaster.on_air
                         title = f"{item['artist']} - {item['title']}" if item else cfg["station"]["name"]
-                        await resp.write(_icy_block(None if title == lst.sent_title else title))
+                        await resp.write(_icy_block(None if title == lst.sent_title else title, _art_url(item)))
                         lst.sent_title = title
         except (ConnectionResetError, asyncio.CancelledError):
             pass
@@ -154,6 +165,48 @@ def build_app(cfg, planner, broadcaster, tts, sports=None) -> web.Application:
             broadcaster.remove(lst)
             log.info("listener left (%d now)", len(broadcaster.listeners))
         return resp
+
+    def _art_url(item: dict | None) -> str:
+        """Public URL of the cover of the song on air, for players that show the ICY StreamUrl."""
+        base = (cfg["station"].get("public_url") or "").rstrip("/")
+        if not base or not item or item.get("kind") != "song" or not item["song"].get("cover"):
+            return ""
+        key = os.environ.get("RADIO_STREAM_KEY", "")
+        return f"{base}/art/{item['song']['cover']}.jpg" + (f"?key={key}" if key else "")
+
+    art_cache: dict[str, tuple[bytes, str]] = {}
+
+    @routes.get("/art/{cover}")
+    @routes.get("/api/art/{cover}")
+    async def art(request):
+        cover = re.sub(r"\.(jpe?g|png|webp)$", "", request.match_info["cover"])
+        if not re.fullmatch(r"[\w.-]{1,120}", cover):
+            raise web.HTTPNotFound()
+        hit = art_cache.get(cover)
+        if not hit:
+            hit = await planner.nav.cover_art(cover)
+            if not hit:
+                raise web.HTTPNotFound()
+            if len(art_cache) > 50:
+                art_cache.pop(next(iter(art_cache)))
+            art_cache[cover] = hit
+        return web.Response(body=hit[0], content_type=hit[1], headers={"Cache-Control": "public, max-age=86400"})
+
+    lyrics_cache: dict[str, dict | None] = {}
+
+    @routes.get("/api/lyrics")
+    async def lyrics(_):
+        """Lyrics of the song on air; synced lines carry their time in the song."""
+        item = broadcaster.on_air or next((i for i in planner.upcoming(time.time(), 1)
+                                           if i["start"] <= time.time()), None)
+        if not item or item.get("kind") != "song":
+            return web.json_response({"song_id": None})
+        sid = item["song"]["id"]
+        if sid not in lyrics_cache:
+            if len(lyrics_cache) > 30:
+                lyrics_cache.pop(next(iter(lyrics_cache)))
+            lyrics_cache[sid] = await planner.nav.lyrics(item["song"])
+        return web.json_response({"song_id": sid, "lyrics": lyrics_cache[sid]})
 
     @routes.get("/api/now")
     async def now(_):
@@ -185,7 +238,15 @@ def build_app(cfg, planner, broadcaster, tts, sports=None) -> web.Application:
         except ValueError:
             offset = 0
         day = (datetime.now(cfg.tz) + timedelta(days=offset)).date()
-        return web.json_response(day_schedule(cfg, day))
+        out = day_schedule(cfg, day)
+        before = int(cfg["countdown"].get("minutes_before", 90))
+        for ev in planner.countdowns:  # "radio countdown" appointments: the alarm, and when the countdown starts
+            if ev["start"].date() == day:
+                m = ev["start"].hour * 60 + ev["start"].minute
+                out["rows"].append({"minute": m, "kind": "alarm", "name": ev["name"] or "Appointment",
+                                    "countdown_from": max(0, m - before)})
+        out["rows"].sort(key=lambda r: (r["minute"], r["kind"] != "alarm"))
+        return web.json_response(out)
 
     @routes.post("/api/replan")
     async def replan(_):

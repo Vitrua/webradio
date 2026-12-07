@@ -101,6 +101,12 @@ class SegmentWriter:
                                                  artist=next_song["artist"], **ctx)
                         paragraphs.append(line)
                         content += 1
+                elif kind == "countdown":
+                    paragraphs.append(self._countdown(P, item, when, ctx))
+                    content += 1
+                elif kind == "alarm":
+                    paragraphs += self._alarm(P, item, ctx)
+                    content += 1
                 elif kind == "sunset":
                     line = await self._time_to_sunset(P, when, item, ctx)
                     if line:
@@ -115,6 +121,11 @@ class SegmentWriter:
                             fn = {"pokemon_of_day": self.features.pokemon, "anime_of_day": self.features.anime,
                                   "popculture": self.features.popculture}[kind]
                             lines = await fn(P, when, part, ctx)
+                        paragraphs += lines
+                        content += bool(lines)
+                elif kind == "horror":
+                    if self.features:
+                        lines = await self.features.horror(P, when, rule, ctx)
                         paragraphs += lines
                         content += bool(lines)
                 elif kind in ("kugo", "kugo_arrival"):
@@ -157,6 +168,23 @@ class SegmentWriter:
         if voice is None:
             return speech.clean(text)
         return speech.with_voice(speech.clean(text, speech.voice_lang(voice)[:2]), voice)
+
+    def _countdown(self, P: Phrases, item: dict, when: datetime, ctx: dict) -> str:
+        """'An hour and twenty-eight minutes to the dentist: time to get ready.' Ruder as it gets closer."""
+        minutes = max(1, round((item["at"] - when.timestamp()) / 60))
+        band = ("countdown_calm" if minutes > 60 else "countdown_nudge" if minutes > 30 else
+                "countdown_tease" if minutes > 15 else "countdown_push" if minutes > 5 else "countdown_panic")
+        at = datetime.fromtimestamp(item["at"], self.cfg.tz)
+        name = item.get("event") or ""
+        args = {**ctx, "left": speech.duration(minutes), "at": speech.clock(at.hour, at.minute, self.cfg["station"]["clock"]),
+                "event": name or "your appointment", "Event": (name or "your appointment")}
+        line = P.pick(band, **args)
+        return line[:1].upper() + line[1:]
+
+    def _alarm(self, P: Phrases, item: dict, ctx: dict) -> list[str]:
+        name = item.get("event") or "your appointment"
+        args = {**ctx, "event": name}
+        return [P.pick("alarm_shout", **args), P.pick("alarm_now", **args), P.pick("alarm_go", **args)]
 
     @staticmethod
     def segment_name(rule: dict) -> str:
@@ -289,19 +317,25 @@ class SegmentWriter:
         return out
 
     async def _time_to_sunset(self, P: Phrases, when: datetime, item, ctx) -> str:
-        """'Sunset in Lugano is in two hours and fifteen minutes.' Only between sunrise and sunset."""
+        """By day: 'Sunset in Lugano is in two hours and fifteen minutes.'
+        By night: the same for the sunrise, 'The sun comes up in Lugano in five hours.'"""
         city = (item.get("cities") or self.cfg["cities"])[0]
         w = await self.sources.weather(city, self.cfg["units"])
-        rise = datetime.fromisoformat(w["daily"]["sunrise"][0])
+        rises = [datetime.fromisoformat(x) for x in w["daily"]["sunrise"]]
         sset = datetime.fromisoformat(w["daily"]["sunset"][0])
         local = when.replace(tzinfo=None)
-        if not rise <= local < sset:
-            return ""
-        minutes = (sset - local).total_seconds() / 60
+        if rises[0] <= local < sset:
+            target, soon, later = sset, "sunset_soon", "sunset_in"
+        else:
+            target = rises[0] if local < rises[0] else (rises[1] if len(rises) > 1 else None)
+            if target is None:
+                return ""
+            soon, later = "sunrise_soon", "sunrise_in"
+        minutes = (target - local).total_seconds() / 60
         if minutes > 60:
             minutes = round(minutes / 5) * 5  # "two hours and fifteen minutes", not "...and thirteen"
-        t = speech.clock(sset.hour, sset.minute, self.cfg["station"]["clock"])
-        key = "sunset_soon" if minutes <= 30 else "sunset_in"
+        t = speech.clock(target.hour, target.minute, self.cfg["station"]["clock"])
+        key = soon if minutes <= 30 else later
         line = P.pick(key, city=w["city"], left=speech.duration(max(1, minutes)), at=t, **ctx)
         return line[0].upper() + line[1:]
 
@@ -332,14 +366,16 @@ class SegmentWriter:
         style = item.get("style") or meta.get("style")
         count = int(item.get("count", 3))
         max_age = float(item.get("max_age_hours", meta.get("max_age_hours", 24)))
-        heads = await self._headlines(meta["feeds"], count, max_age)
+        # variety: in local and country news, one sports story at most while there's other news
+        max_sport = meta.get("max_sport", 1 if style in ("local", "country") else None)
+        heads = await self._headlines(meta["feeds"], count, max_age, max_sport)
 
         # Not enough in English? Fill up from the fallback feeds (e.g. Italian press) in their own voice.
         fb = meta.get("fallback") or {}
         extra = []
         if fb.get("feeds") and len(heads) < int(fb.get("min", count)):
             extra = await self._headlines(fb["feeds"], max(1, count - len(heads)),
-                                          float(fb.get("max_age_hours", max_age)))
+                                          float(fb.get("max_age_hours", max_age)), max_sport)
         if not heads and not extra:
             if item.get("say_if_empty", False):
                 return [P.pick("news_none", topic=topic, **ctx)], []
@@ -373,9 +409,10 @@ class SegmentWriter:
             out.append(outro)
         return out, [h["key"] for h in heads + extra]
 
-    async def _headlines(self, feeds: list, count: int, max_age: float) -> list[dict]:
+    async def _headlines(self, feeds: list, count: int, max_age: float, max_sport: int | None = None) -> list[dict]:
         seen = {**self.state.setdefault("seen_headlines", {}), **{k: 0 for k in getattr(self, "_used", [])}}
-        heads = await self.sources.headlines(feeds, count, seen, max_age, avoid=getattr(self, "_used_titles", []))
+        heads = await self.sources.headlines(feeds, count, seen, max_age, avoid=getattr(self, "_used_titles", []),
+                                             max_sport=max_sport)
         self._used_titles = getattr(self, "_used_titles", []) + [h["title"] for h in heads]
         self._used = getattr(self, "_used", []) + [h["key"] for h in heads]
         return heads

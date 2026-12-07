@@ -20,6 +20,13 @@ TALKOVER_DUCK = 0.3   # song volume while the voice talks over it (about -10 dB)
 TALKOVER_RISE = 2.0   # seconds to come up to full volume after the voice
 DUCK_VOLUME = 0.15    # song volume under a segment with timing: duck (about -16 dB)
 
+
+def _gain_filter(db: float) -> str:
+    """Bring a song to the station's music loudness; a raised one gets a limiter so it can't clip."""
+    if db > 0:
+        return f"volume={db:.2f}dB,alimiter=limit=0.95:level=disabled"
+    return f"volume={db:.2f}dB"
+
 log = logging.getLogger("radio.stream")
 
 RATE = 44100
@@ -184,7 +191,11 @@ class Broadcaster:
         if fade > 0:
             st = max(0.0, length - fade)
             filters.append(f"afade=t=out:st={st:.3f}:d={min(fade, length):.3f}")
-        src_pos = offset + float(item.get("src_offset", 0))
+        song = item.get("song") if item["kind"] == "song" else None
+        pos = offset + float(item.get("src_offset", 0))          # where we are in the item's own timeline
+        src_pos = pos + float((song or {}).get("start_at", 0))  # where that is in the file (silence trimmed)
+        if song and song.get("gain_db"):
+            filters.insert(0, _gain_filter(float(song["gain_db"])))
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
         if src_pos > 0.05:
             cmd += ["-ss", f"{src_pos:.3f}"]
@@ -196,23 +207,41 @@ class Broadcaster:
             filters.append(f"volume=eval=frame:volume='1-{1 - g:.3f}*clip((t+{offset:.3f}-{span - d:.3f})/{d:.3f},0,1)'")
         second = None  # (input, seek, filters): a second sound mixed in under or over this one
         ov = item.get("overlay")
-        if ov and src_pos < float(ov["len"]) - 0.05 and os.path.exists(ov["file"]):
-            # the end of the announcement is still talking: the song starts quietly underneath,
-            # then comes up to full volume once the voice is done
-            over, duck, rise = float(ov["len"]), TALKOVER_DUCK, TALKOVER_RISE
-            T = f"(t+{src_pos:.3f})"
-            gain = (f"if(lt({T},{over:.3f}),{duck}*min(1,{T}/1.2),"
-                    f"min(1,{duck}+(1-{duck})*({T}-{over:.3f})/{rise}))")
-            filters.append(f"volume=eval=frame:volume='{gain}'")
-            second = (ov["file"], float(ov["from"]) + src_pos, [])
+        if ov and pos < float(ov["len"]) - 0.05:
+            over = float(ov["len"])
+            T = f"(t+{pos:.3f})"
+            if ov.get("song"):
+                # crossfade: the previous song's last seconds fade out while this one fades in
+                prev = ov["song"]
+                gain = f"sin(PI/2*min(1,{T}/{over:.3f}))"
+                left = over - pos
+                tail = ([_gain_filter(float(prev["gain_db"]))] if prev.get("gain_db") else []) + [
+                    f"atrim=duration={left:.3f}",
+                    f"volume=eval=frame:volume='cos(PI/2*min(1,(t+{pos:.3f})/{over:.3f}))'"]
+                second = (self._input({"kind": "song", "song": prev}),
+                          float(ov["from"]) + pos + float(prev.get("start_at", 0)), tail)
+            elif os.path.exists(ov.get("file", "")):
+                # the end of the announcement is still talking: the song fades in softly underneath,
+                # then comes up to full volume once the voice is done
+                duck, rise = TALKOVER_DUCK, TALKOVER_RISE
+                gain = (f"if(lt({T},{over:.3f}),{duck}*pow(min(1,{T}/{over:.3f}),0.7),"
+                        f"min(1,{duck}+(1-{duck})*({T}-{over:.3f})/{rise}))")
+                second = (ov["file"], float(ov["from"]) + pos, [])
+            else:
+                gain = ""
+            if gain:
+                filters.append(f"volume=eval=frame:volume='{gain}'")
         un = item.get("underlay")
         if un and offset < float(un["len"]) - 0.5:
             # the song that was playing carries on quietly under the voice, fading out at its end
             # or when the voice is done, whichever comes first
             left = float(un["len"]) - offset
             fo = min(2.5, left)
-            second = (self._input({"kind": "song", "song": un["song"]}), float(un["from"]) + offset,
-                      [f"volume={float(un['gain']):.3f}", f"atrim=duration={left:.3f}",
+            usong = un["song"]
+            level = float(un["gain"]) * 10 ** (float(usong.get("gain_db", 0)) / 20)
+            second = (self._input({"kind": "song", "song": usong}),
+                      float(un["from"]) + offset + float(usong.get("start_at", 0)),
+                      [f"volume={level:.4f}", f"atrim=duration={left:.3f}",
                        f"afade=t=out:st={left - fo:.3f}:d={fo:.3f}"])
         if second:
             path, seek, extra = second

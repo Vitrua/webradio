@@ -6,6 +6,7 @@
 
 station:
   name: "Vitrua Radio"
+  public_url: "https://radio.vitrua.top"   # used for the cover-art link players get with each song
   timezone: "Europe/Zurich"
   bitrate: 192                 # MP3 kbps
   clock: "24h"                 # how times are spoken: 24h ("nineteen thirty") or 12h ("seven thirty p.m.")
@@ -27,7 +28,9 @@ voice:
   # Blends work too: "af_heart:0.6+bf_emma:0.4". Full list: /api/voices
   voice: "af_heart"
   speed: 1.0
-  loudness: -13                # LUFS of the voice (jingles are -16); higher = louder voice, max about -11
+  loudness: -12.5              # LUFS of the voice; higher = louder voice (max about -11)
+  music_loudness: -16          # every song is measured and played at this loudness, so the voice sits above it
+  music_max_boost: 6           # dB: how much a quiet recording may be raised at most
   keep_loaded_seconds: 120     # free the voice model's memory after this much idle time
 
 units:
@@ -74,6 +77,7 @@ transitions:
                                # duck: right at the segment's time, the song carries on quietly under the
                                #       voice until it ends (or fades out when the voice is done)
   fade_out_seconds: 4
+  crossfade_seconds: 5         # songs blend into each other: the last 5 s of one under the start of the next (0 = off)
   duck_seconds: 1.5            # duck: how quickly the song drops to the background
   duck_volume: 0.15            # duck: song volume under the voice (0.15 is about -16 dB)
   min_song_seconds: 45         # if less than this would play before a segment, play the segment first
@@ -97,7 +101,7 @@ jingles:
 #   station_id     "You're listening to …"
 #   weather        current conditions + today's range (after 17:00: tomorrow's forecast)
 #   sun            sunrise / sunset / daylight (after sunset: tomorrow's sunrise)
-#   sunset         time left until sunset ("Sunset in Lugano is in two hours"), only while the sun is up
+#   sunset         time left until sunset ("Sunset in Lugano is in two hours"); after dark, time left until sunrise
 #   matches        today's games of the teams under `sports:` (kick-off times, live scores, results)
 #   news:<feed>    headlines from a feed category below; options: count, summaries, max_age_hours, say_if_empty
 #   text:"…"       your own sentence; {station} {time} {date} {weekday} {part} are filled in
@@ -131,7 +135,7 @@ segments:
     days: all
     at: { from: "05:00", to: "09:30", every: 45 }
     timing: duck                    # right on time: the song goes on quietly under the news
-    items: [greeting, weather, { news: world, count: 2 }, { news: lugano, count: 1 }, { news: zurich, count: 1 },
+    items: [greeting, weather, { news: world, count: 3 }, { news: lugano, count: 2 }, { news: zurich, count: 2 },
             { news: treviso, count: 1, chance: 0.5 }, sunset]
 
   - name: Your day                  # right after the morning news at 06:30 and 08:00
@@ -146,13 +150,13 @@ segments:
     announce_as: "the local news"
     days: weekday
     at: ["11:00", "15:30"]
-    items: [{ news: lugano, count: 2 }, { news: zurich, count: 2 }, { news: treviso, count: 2 }, sunset]
+    items: [{ news: lugano, count: 4 }, { news: zurich, count: 3 }, { news: treviso, count: 3 }, sunset]
 
   - name: World news                # world headlines, then anime, games, Pokémon and hololive news
     announce_as: "the news"
     days: weekday
     at: ["12:00", "18:00"]
-    items: [time, { news: world, count: 3 }, { news: anime, count: 2 }, { news: games, count: 2 },
+    items: [time, { news: world, count: 5 }, { news: anime, count: 2 }, { news: games, count: 2 },
             { news: pokemon, count: 1, chance: 0.66 }, { news: hololive, count: 1, chance: 0.66 }, sunset]
 
   - name: Lunch weather and sport
@@ -166,7 +170,7 @@ segments:
     days: all
     at: ["10:30", "14:30", "20:30"]
     chance: 0.5
-    items: [{ news: italy, count: 2 }, { news: switzerland, count: 2 }, { news: vietnam, count: 2 }, sunset]
+    items: [{ news: italy, count: 3 }, { news: switzerland, count: 3 }, { news: vietnam, count: 3 }, sunset]
 
   - name: Italian sport
     announce_as: "the Italian sports news"
@@ -218,6 +222,12 @@ segments:
     at: ["21:30"]
     items: [greeting, weather, sun, { birthdays: null, today: false, days_ahead: 1 }]   # tomorrow's birthdays
 
+  - name: Night weather             # the weather right now and for the day ahead, and the time to sunrise
+    announce_as: "the night weather"
+    days: all
+    at: ["23:30", "01:30", "03:30"]
+    items: [time, weather, sunset]  # at night, "sunset" says how long until sunrise
+
   # ── weekend ──
   - name: Weekend extra
     announce_as: "the weekend roundup"
@@ -229,15 +239,25 @@ segments:
     announce_as: "the news"
     days: weekend
     at: ["13:00"]
-    items: [time, { news: world, count: 3 }, { news: italian_sport, count: 3 }, { news: anime, count: 2 }, { news: games, count: 2 },
+    items: [time, { news: world, count: 5 }, { news: lugano, count: 2 }, { news: italian_sport, count: 3 }, { news: anime, count: 2 }, { news: games, count: 2 },
             { news: pokemon, count: 1, chance: 0.66 }, { news: hololive, count: 1, chance: 0.66 }, sunset]
 
+  - name: Horror corner             # a creepypasta / nosleep-style story, the same one all night
+    announce_as: "the horror corner"
+    days: all
+    at: ["21:45", "23:50", "02:20"]  # 02:20 replays the evening's story; a new one each night
+    timing: after_song
+    voice: "bm_george"              # a deep British voice; try am_fenrir, bm_lewis...
+    speed: 0.93                     # a little slower, for atmosphere
+    sting: "auto:horror"
+    items: [horror]
+
   # ── Kugo, the travelling duck ──
-  - name: Kugo update               # every two hours, 08:00 to 22:00
+  - name: Kugo update               # every two hours by day (08:00 to 22:00), every hour at night
     announce_as: "the Kugo update"
     timing: after_song              # never cuts a song: waits for it to end
     days: all
-    at: { from: "08:00", to: "22:00", every: 120 }
+    at: [{ from: "08:00", to: "22:00", every: 120 }, "23:00", { from: "00:00", to: "07:00", every: 60 }]
     voice: "bf_lily"
     sting: "auto:kugo"
     items: [kugo]
@@ -273,8 +293,18 @@ segments:
 # Headlines about the same story from different feeds are only read once.
 # Test them all with:  docker compose exec radio python -m radio check
 feeds:
-  lugano:      { topic: Lugano, style: local, feeds: ["google:Lugano", "google:Ticino"] }
-  zurich:      { topic: Zurich, style: local, feeds: ["google:Zurich"] }
+  lugano:
+    topic: Lugano
+    style: local               # local and country news: at most one sports story while there's other news
+    feeds: [{ google: "Lugano", days: 2 }, { google: "Ticino", days: 2 }, { google: "Lugano Switzerland", days: 3 }]
+    fallback:                  # little English news about Lugano: add the Ticino press in Italian
+      min: 3
+      voice: "if_sara"
+      feeds: [{ google: "Lugano", lang: it, country: CH, days: 1 }, { google: "Ticino", lang: it, country: CH, days: 1 }]
+  zurich:
+    topic: Zurich
+    style: local
+    feeds: [{ google: "Zurich", days: 2 }, { google: "Zürich", days: 2 }, { google: "Zurich canton", days: 3 }]
   treviso:
     topic: Treviso
     style: local
@@ -286,7 +316,8 @@ feeds:
   italy:       { topic: Italy, style: country, feeds: ["google:Italy"] }
   switzerland: { topic: Switzerland, style: country, feeds: ["google:Switzerland", "https://feeds.thelocal.com/rss/ch"] }
   vietnam:     { topic: Vietnam, style: country, feeds: ["google:Vietnam"] }
-  world:       ["https://feeds.bbci.co.uk/news/world/rss.xml"]
+  world:       ["https://feeds.bbci.co.uk/news/world/rss.xml", "https://feeds.npr.org/1004/rss.xml",
+                "https://www.theguardian.com/world/rss"]
   italian_sport:
     topic: Italian sport
     feeds: ["https://football-italia.net/feed/", "google:Serie A", { google: "Italy sport", days: 1 }]
@@ -315,6 +346,18 @@ calendar:
 
 # ─── Kugo ───────────────────────────────────────────────────────────────────────
 # Read from the same API and city facts that vitrua.top uses (facts: the site's script, else Wikipedia).
+# ─── Countdown to appointments ───────────────────────────────────────────────
+# Write "radio countdown" in a calendar event's title or description. From 90 minutes before it, the
+# radio says after every song how long is left (friendly at first, then more and more pushy), and at
+# the exact time an alarm goes off and the voice tells you it's time.
+countdown:
+  enabled: true
+  minutes_before: 90
+  when_idle: skip              # no countdown lines while nobody listens (the alarm is always prepared)
+  sting: "auto:countdown"      # a ticking clock before each reminder ("" for none)
+  alarm_sting: "auto:alarm"    # alarm-clock beeps at the appointment time
+  voice: ""                    # a different voice for these, e.g. "am_michael" ("" = the station voice)
+
 kugo:
   api: "https://kugo-api.vitruastudio.workers.dev/api/state"
   site: "https://vitrua.top/"

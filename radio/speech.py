@@ -154,27 +154,27 @@ def plain(paragraphs: list[str]) -> str:
 
 
 class Phrases:
-    """Picks a random phrase for a key, avoiding the one used last time."""
+    """Picks a random phrase for a key, avoiding the ones used recently (up to half the pool, max 8)."""
 
     def __init__(self, defaults: dict[str, list[str]], overrides: dict[str, list[str]], memory: dict):
         self.table = {**defaults, **(overrides or {})}
-        self.memory = memory  # persisted: key -> last index
+        self.memory = memory  # persisted: key -> recently used indexes, newest last
 
     def pick(self, key: str, **fmt) -> str:
         options = self.table.get(key) or [""]
-        idx = list(range(len(options)))
-        last = self.memory.get(key)
-        if len(idx) > 1 and last in idx:
-            idx.remove(last)
-        random.shuffle(idx)
-        if last in range(len(options)) and last not in idx:
-            idx.append(last)  # repeating beats saying nothing
-        for i in idx:  # a phrase needing a value we don't have is skipped, never read out as "{title}"
+        recent = self.memory.get(key)
+        recent = [recent] if isinstance(recent, int) else list(recent or [])
+        recent = [i for i in recent if 0 <= i < len(options)]
+        keep = min(8, len(options) // 2)
+        fresh = [i for i in range(len(options)) if i not in recent[-keep:]] if keep else list(range(len(options)))
+        random.shuffle(fresh)
+        order = fresh + [i for i in recent if i not in fresh]  # oldest repeats only if nothing else fits
+        for i in order:  # a phrase needing a value we don't have is skipped, never read out as "{title}"
             try:
                 text = options[i].format(**fmt)
             except (KeyError, IndexError, ValueError):
                 continue
-            self.memory[key] = i
+            self.memory[key] = ([x for x in recent if x != i] + [i])[-8:]
             return text
         return ""
 

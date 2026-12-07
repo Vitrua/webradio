@@ -40,7 +40,7 @@ async def run() -> None:
     cfg = Config(cfg_path)
     nav = Navidrome(cfg["navidrome"])
     sources = Sources()
-    tts = TTS()
+    tts = TTS(os.path.join(data_dir, "tts-cache"))
     planner = Planner(cfg, nav, sources, tts, data_dir)
     broadcaster = Broadcaster(planner, cfg)
     sports = Sports(cfg, planner, lambda: bool(broadcaster.listeners))
@@ -65,6 +65,8 @@ async def run() -> None:
     async def prepare_jingles():
         wanted = {cfg["jingles"].get("sting"), (cfg.data.get("sports") or {}).get("sting", "auto:sports")}
         wanted |= {r.get("sting") for r in cfg["segments"]} | {r.get("file") for r in cfg["segments"]}
+        cd = cfg.data.get("countdown") or {}
+        wanted |= {cd.get("sting", "auto:countdown"), cd.get("alarm_sting", "auto:alarm")}
         for j in sorted(w for w in wanted if w and str(w).startswith("auto:")):
             try:
                 await asyncio.to_thread(planner.jingles.resolve, j)
@@ -201,7 +203,7 @@ async def preview(name: str) -> None:
     cfg_path, data_dir = _paths()
     cfg = Config(cfg_path)
     sources = Sources()
-    planner = Planner(cfg, Navidrome(cfg["navidrome"]), sources, TTS(), data_dir)
+    planner = Planner(cfg, Navidrome(cfg["navidrome"]), sources, TTS(os.path.join(data_dir, "tts-cache")), data_dir)
     planner.save = lambda: None  # don't touch the live state
     path, text = await planner.preview(name)
     out = os.path.join(data_dir, "preview.wav")

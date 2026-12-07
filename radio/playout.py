@@ -18,8 +18,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .segments import SegmentWriter, mark_seen
-from .speech import plain
+from .speech import plain, split_voice
 from .jingles import Jingles, audio_seconds
+from .levels import Levels
 
 log = logging.getLogger("radio.playout")
 
@@ -35,6 +36,9 @@ class Planner:
         self.state = self._load_state()
         self.writer = SegmentWriter(cfg, sources, self.state)
         self.jingles = Jingles(cfg, tts, self.data / "jingles")
+        self.levels = Levels(cfg, nav, self.data / "levels.json")
+        self.countdowns: list[dict] = []  # calendar events marked "radio countdown", refreshed while planning
+        self._warming: asyncio.Task | None = None
         self._songs: dict[str, dict] = {}
         self._lock = asyncio.Lock()
         self.last_error = ""
@@ -89,6 +93,9 @@ class Planner:
                 cursor = now
                 self.state["slots_checked_until"] = max(float(self.state.get("slots_checked_until") or 0), now - 120)
             horizon = now + float(self.cfg["station"]["lookahead_minutes"]) * 60
+            await self._refresh_countdowns(now)
+            if self._warming is None or self._warming.done():
+                self._warming = asyncio.create_task(self._warm_ahead(now))
             try:
                 while cursor < horizon:
                     cursor = await self._plan_next(cursor, listening)
@@ -97,6 +104,7 @@ class Planner:
                         cursor = max(cursor, self.items[-1]["end"])
                     self.save()
                 self.last_error = ""
+                self.levels.save()
             except Exception as e:
                 self.last_error = str(e)
                 log.error("planning stopped: %s (will retry)", e)
@@ -149,7 +157,12 @@ class Planner:
         if last and last.get("talk_over") and not last.get("talk_over_to"):
             if item["kind"] == "song" and abs(item["start"] - last["end"]) < 0.01:
                 over = float(last["talk_over"])
-                item["overlay"] = {"file": last["file"], "from": round(last["end"] - last["start"], 3), "len": over}
+                item["overlay"] = {"from": round(last["end"] - last["start"] + float(last.get("src_offset", 0)), 3),
+                                   "len": over}
+                if last["kind"] == "song":  # crossfade: the end of the previous song
+                    item["overlay"]["song"] = last["song"]
+                else:                       # talk-over: the end of the announcement
+                    item["overlay"]["file"] = last["file"]
                 last["talk_over_to"] = item["id"]
             else:  # not followed by a song after all: let the announcement play to its end
                 self._untalk(last)
@@ -192,7 +205,9 @@ class Planner:
             # duck: right on time, the song goes on quietly under the voice (e.g. the morning news); it wins
             # over the others, which then simply follow it
             timings = {_timing(r, tr) for r, _, _ in slots}
-            timing = "duck" if "duck" in timings else "after_song" if "after_song" in timings else tr["segment_timing"]
+            precise = any(r.get("precise") for r, _, _ in slots)
+            timing = ("fade" if precise else "duck" if "duck" in timings else
+                      "after_song" if "after_song" in timings else tr["segment_timing"])
             prev = self._last_song()
             under = None
             if T <= cursor or (timing == "duck" and T - cursor < 3):
@@ -207,8 +222,9 @@ class Planner:
                 under = {"song": song, "from": T - cursor, "left": song["duration"] - (T - cursor),
                          "gain": float(tr["duck_volume"])}
                 seg_start, prev = T, song
-            elif timing == "fade" and T - cursor >= float(tr["min_song_seconds"]):
-                self._add_song(song, cursor, T, fade=float(tr["fade_out_seconds"]))
+            elif timing == "fade" and (T - cursor >= float(tr["min_song_seconds"]) or (precise and T - cursor > 2)):
+                fade = float(tr["fade_out_seconds"]) if not precise else min(1.5, T - cursor)
+                self._add_song(song, cursor, T, fade=fade)
                 seg_start, prev = T, song
             elif timing == "fade":
                 self.state["queue"].insert(0, song)  # too little time to start it; play it after the segment
@@ -242,7 +258,15 @@ class Planner:
             return t
 
         self._add_song(song, cursor, end)
-        return await self._after_song(song, end, listening)
+        t = await self._after_song(song, end, listening)
+        xf = float(tr.get("crossfade_seconds") or 0)
+        if t == end and xf > 0 and song["duration"] > 3 * xf:
+            # straight into the next song: the two overlap, this one fading out as the next fades in
+            last = self.items[-1]
+            last["end"] -= xf
+            last["talk_over"] = xf
+            return last["end"]
+        return t
 
     async def _after_song(self, song: dict, t: float, listening: bool) -> float:
         """Every-N-songs segments, such as back-announcements."""
@@ -250,7 +274,11 @@ class Planner:
         counters = self.state["counters"]
         tr = self.cfg["transitions"]
         # an on-time (duck) segment is about to start: keep the between-songs talk for after it
-        hold = any(_timing(r, tr) == "duck" for r, _, _ in self._slots_between(t, t + HOLD_BEFORE_DUCK))
+        hold = any(_timing(r, tr) == "duck" or r.get("precise")
+                   for r, _, _ in self._slots_between(t, t + HOLD_BEFORE_DUCK))
+        countdown = None if hold else self._countdown_at(t)
+        if countdown and not listening and self.cfg["countdown"].get("when_idle", "skip") == "skip":
+            countdown = None
         for rule in self.cfg["segments"]:
             every = rule.get("every_songs")
             if not every or local.weekday() not in rule["_days"]:
@@ -263,6 +291,15 @@ class Planner:
                 continue
             if random.random() > float(rule.get("chance", 1.0)):
                 continue
+            if countdown:  # the countdown goes first, inside this segment
+                rule = dict(rule, _items=[countdown] + rule["_items"])
+            after = await self._between_songs(rule, song, t)
+            if after is not None:
+                return after
+        if countdown:  # nothing else to say: the countdown on its own
+            c = self.cfg["countdown"]
+            rule = {"name": "Countdown", "title": "⏳ Countdown", "_items": [countdown], "_days": set(range(7)),
+                    "sting": c.get("sting", "auto:countdown"), "voice": c.get("voice", ""), "talk_over": c.get("talk_over", 0)}
             after = await self._between_songs(rule, song, t)
             if after is not None:
                 return after
@@ -315,7 +352,7 @@ class Planner:
                 return it["song"]
         return None
 
-    def _slots_between(self, a: float, b: float) -> list[tuple[dict, float, str]]:
+    def _slots_between(self, a: float, b: float, rule_only: dict | None = None) -> list[tuple[dict, float, str]]:
         """Clock-scheduled segments whose time falls in [a, b), earliest time only."""
         tz = self.cfg.tz
         found = []
@@ -323,6 +360,8 @@ class Planner:
         for offset in (0, 1):
             day = day0 + timedelta(days=offset)
             for idx, rule in enumerate(self.cfg["segments"]):
+                if rule_only is not None and rule is not rule_only:
+                    continue
                 if day.weekday() not in rule["_days"]:
                     continue
                 for minute in rule["_at"]:
@@ -330,10 +369,91 @@ class Planner:
                     key = f"{rule['name']}@{day.isoformat()}T{minute // 60:02d}:{minute % 60:02d}"
                     if a <= t < b and key not in self.state["fired"]:
                         found.append((idx, t, key, rule))
+        for ev in ([] if rule_only is not None else self.countdowns):  # alarms for "radio countdown" appointments
+            t = ev["start"].timestamp()
+            key = f"alarm@{ev['start'].isoformat()}"
+            if a <= t < b and key not in self.state["fired"]:
+                found.append((-1, t, key, self._alarm_rule(ev)))
         if not found:
             return []
         first = min(f[1] for f in found)
-        return [(rule, t, key) for idx, t, key, rule in sorted(found) if t == first]
+        return [(rule, t, key) for idx, t, key, rule in sorted(found, key=lambda f: (f[1], f[0])) if t == first]
+
+    # ---- long segments spoken ahead of time ----------------------------------
+    async def _warm_ahead(self, now: float) -> None:
+        """A horror story takes minutes to speak: do it in the background a few hours before its first
+        airing (paragraph by paragraph, so other segments still render in between). The other airings
+        of the night then reuse it."""
+        features = getattr(self.writer, "features", None)
+        if not features:
+            return
+        from .formats import horror_night
+        for rule in self.cfg["segments"]:
+            if not any(i["type"] == "horror" for i in rule["_items"]):
+                continue
+            for _, when, key in self._slots_between(now, now + WARM_AHEAD_HOURS * 3600, rule_only=rule):
+                try:
+                    night, _ = horror_night(rule, self._local(when))
+                    story = await features.horror_data(night)
+                    if not story:
+                        continue
+                    paras = [self.writer._clean(p) for p in story["paragraphs"]]
+                    n = await asyncio.to_thread(self.tts.warm, paras, self._vcfg(rule))
+                    if n:
+                        log.info("horror story '%s' spoken ahead (%d paragraphs)", story["title"], n)
+                except Exception as e:
+                    log.warning("speaking the horror story ahead: %s", e)
+                break
+
+    async def _story_ready(self, rule: dict, when: float) -> bool:
+        """Is tonight's story already spoken into the cache? (Speaking it on the spot would hold up the
+        planning for minutes.)"""
+        features = getattr(self.writer, "features", None)
+        if not features:
+            return False
+        from .formats import horror_night
+        try:
+            story = await features.horror_data(horror_night(rule, self._local(when))[0])
+        except Exception:
+            return False
+        if not story:
+            return False
+        vcfg = self._vcfg(rule)
+        for p in story["paragraphs"]:
+            voice, text = split_voice(self.writer._clean(p))
+            path = self.tts._cache_path(voice or vcfg["voice"], text, vcfg)
+            if path and not path.exists():
+                return False
+        return True
+
+    # ---- "radio countdown" appointments ------------------------------------
+    async def _refresh_countdowns(self, now: float) -> None:
+        personal = getattr(self.writer, "personal", None)
+        if not personal or not self.cfg["countdown"].get("enabled", True):
+            self.countdowns = []
+            return
+        tz = self.cfg.tz
+        try:
+            self.countdowns = await personal.countdowns(datetime.fromtimestamp(now - 3600, tz),
+                                                        datetime.fromtimestamp(now + 2 * 86400, tz))
+        except Exception as e:  # no calendar, or it can't be read right now: keep what we had
+            log.info("countdown calendar: %s", e)
+
+    def _alarm_rule(self, ev: dict) -> dict:
+        c = self.cfg["countdown"]
+        return {"name": "Alarm", "title": f"⏰ {ev['name'] or 'Appointment'}", "announce_as": "your appointment",
+                "precise": True, "_days": set(range(7)), "_at": [], "chance": 1.0,
+                "sting": c.get("alarm_sting", "auto:alarm"), "voice": c.get("voice", ""),
+                "_items": [{"type": "alarm", "event": ev["name"], "at": ev["start"].timestamp()}]}
+
+    def _countdown_at(self, t: float) -> dict | None:
+        """The next "radio countdown" appointment if it is less than `minutes_before` away at t."""
+        window = float(self.cfg["countdown"].get("minutes_before", 90)) * 60
+        for ev in self.countdowns:
+            left = ev["start"].timestamp() - t
+            if 30 < left <= window:
+                return {"type": "countdown", "event": ev["name"], "at": ev["start"].timestamp()}
+        return None
 
     async def _segment(self, rule: dict, start: float, when: float, slot: str | None,
                        prev_song=None, next_song=None, upcoming=None, next_segment=None,
@@ -348,6 +468,9 @@ class Planner:
             return self._add({"kind": "segment", "start": start, "end": start + dur, "file": path,
                               "keep_file": True, "title": rule.get("title") or rule["name"],
                               "artist": self.cfg["station"]["name"], "slot": slot, "text": ""})
+        if any(i["type"] == "horror" for i in rule["_items"]) and not await self._story_ready(rule, when):
+            log.info("segment '%s': the story isn't spoken yet, skipping this airing", rule["name"])
+            return None
         try:
             paragraphs, keys = await self.writer.write(rule, self._local(when), prev_song, next_song,
                                                        upcoming=upcoming, next_segment=next_segment,
@@ -366,11 +489,17 @@ class Planner:
                           "title": rule.get("title") or rule["name"], "artist": self.cfg["station"]["name"],
                           "slot": slot, "text": plain(paragraphs)})
 
-    async def render(self, rule: dict, paragraphs: list[str], jingles: dict | None = None) -> tuple[str, float]:
+    def _vcfg(self, rule: dict) -> dict:
         vcfg = dict(self.cfg["voice"])
         for k in ("voice", "speed"):
             if rule.get(k):
                 vcfg[k] = rule[k]
+        if any(i["type"] == "horror" for i in rule.get("_items", [])):
+            vcfg["cache_all"] = True  # every line of a story is kept, so the night's other airings reuse it
+        return vcfg
+
+    async def render(self, rule: dict, paragraphs: list[str], jingles: dict | None = None) -> tuple[str, float]:
+        vcfg = self._vcfg(rule)
         if jingles is None:
             jingles = dict(self.cfg["jingles"])
             if "sting" in rule:
@@ -463,8 +592,10 @@ class Planner:
                 songs += await self.nav.playlist(n)
         elif source.get("starred"):
             songs = await self.nav.starred()
-        else:
-            songs = await self.nav.random(genre=source.get("genre"), size=60)
+        elif source.get("genre"):
+            songs = await self.nav.genre(source["genre"])
+        else:  # shuffle: the whole library, so every song comes once per cycle
+            songs = await self.nav.library()
         rot = self.cfg["rotation"]
         longest = float(source.get("max_song_minutes", rot.get("max_song_minutes") or 0)) * 60
         shortest = float(source.get("min_song_seconds", rot.get("min_song_seconds") or 0))
@@ -512,12 +643,23 @@ class Planner:
         return {"rule": rule, "time": when, "songs_before": before}
 
     async def _pick(self, source: dict) -> dict:
+        """A fresh song from the source, measured: same loudness as the others, silent ends trimmed."""
+        song = await self._pick_raw(source)
+        try:
+            return await self.levels.apply(song)
+        except Exception as e:  # never let a measurement stop the music
+            log.warning("levels: %s", e)
+            return song
+
+    async def _pick_raw(self, source: dict) -> dict:
         key = json.dumps(source, sort_keys=True)
         bags = self.state["bags"]
         rot = self.cfg["rotation"]
         recent_songs = self.state["recent_songs"]
         recent_artists = self.state["recent_artists"]
 
+        started = self.state.setdefault("bag_started", {})
+        added = self.state.setdefault("bag_added", {})
         pool = None
         for attempt in range(2):
             bag = bags.get(key) or []
@@ -529,12 +671,22 @@ class Planner:
                     self._songs[s["id"]] = s
                 bag = [s["id"] for s in pool]
                 random.shuffle(bag)
+                started[key], added[key] = time.time(), []
             else:
-                # song details live in memory; reload the pool after a restart
-                if any(i not in self._songs for i in bag[:20]):
-                    pool = pool or await self._pool(source)
-                    for s in pool:
-                        self._songs[s["id"]] = s
+                # the song list is cached for a few hours, so this is cheap; it also reloads the
+                # song details after a restart
+                pool = pool or await self._pool(source)
+                for s in pool:
+                    self._songs[s["id"]] = s
+                # songs added to the library since this cycle began join it at a random place
+                since, done, inbag = float(started.get(key) or 0), set(added.get(key) or []), set(bag)
+                new = [s["id"] for s in pool if s["id"] not in inbag and s["id"] not in done
+                       and _created(s) > since]
+                if new:
+                    for sid in new:
+                        bag.insert(random.randint(0, len(bag)), sid)
+                    added[key] = sorted(done | set(new))
+                    log.info("%d new song(s) added to the current cycle", len(new))
             bag = [i for i in bag if i in self._songs]
             pick = None
             for strict in (True, False):
@@ -556,14 +708,23 @@ class Planner:
                 recent_artists.append(pick["artist"])
                 del recent_songs[:-int(rot["avoid_repeat_songs"])]
                 del recent_artists[:-max(1, int(rot["avoid_repeat_artist"]))]
-                if source.get("random") or source.get("genre"):
-                    bags[key] = []  # random pools are refreshed every time
+                if not bag:
+                    log.info("every song of %s has played: starting a new shuffled cycle", key)
                 return pick
             bags[key] = []
         raise RuntimeError(f"could not pick a song from {source}")
 
 
 HOLD_BEFORE_DUCK = 90  # seconds: no "coming up" talk this close to an on-time segment
+WARM_AHEAD_HOURS = 3   # speak long stories this long before they air
+
+
+def _created(song: dict) -> float:
+    """When the song was added to the library (Navidrome's 'created'), as a timestamp; 0 if unknown."""
+    try:
+        return datetime.fromisoformat(str(song.get("created") or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
 
 
 def _timing(rule: dict, transitions: dict) -> str:

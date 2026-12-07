@@ -34,19 +34,22 @@ It works like ErsatzTV does for TV. The schedule always runs on the wall clock, 
 
 - **Programming by day group** (weekday / weekend, or your own groups and single days). Each time block plays a Navidrome playlist (smart playlists work), several playlists, a genre, your starred songs or the whole library shuffled. It avoids repeating songs and artists too soon.
 - **Spoken segments** at clock times or every N songs, built from blocks: `greeting`, `time`, `station_id`, `weather`, `sun`, `news:<feed>`, `text:"…"`, `back_announce`.
-- **Lots of variety:** every line is drawn at random from a phrase pool and never repeats twice in a row. You can override any pool in the config. Each segment can use its own voice (the Pokémon of the day in one voice, the holo corner in another).
+- **Lots of variety:** every line is drawn at random from a phrase pool, and a sentence doesn't come back until at least half of its pool (up to eight others) has been used. You can override any pool in the config. Each segment can use its own voice (the Pokémon of the day in one voice, the holo corner in another).
+- **Every song at the same loudness:** each song is measured once (and cached in `data/levels.json`) and played at `voice.music_loudness`, so loud modern masters and quiet old recordings sit at one level and the voice stays a little above them. The silence at the start and end of each file is trimmed, and songs crossfade into each other (`crossfade_seconds`).
+- **A full shuffle cycle:** in shuffle mode the whole library is one shuffled list, and every song plays once before the list starts over (also across restarts). Playlists, genres and starred songs work the same way. Songs you add to Navidrome join the current cycle at random places within about six hours (the song list is refreshed that often).
 - **"Coming up" announcements:** every 3 songs the voice names the next three by title and artist. When a news or weather block comes first, it says so instead ("One more song before the holo corner: Gurenge by LiSA."). Dozens of sentence patterns keep it from sounding repetitive. Like a real DJ, the voice talks over the start of the next song: it fades in softly under the last 7 seconds and comes up to full volume when the voice is done (`talk_over` in the config). When a coming-up stops at a corner or the news ("two songs, then the pop culture corner"), a fresh one follows the corner, so the songs after it are announced too.
 - **Original jingles,** composed by the radio itself on first start, so there's nothing to license. There's a news sting, a short "up next" groove, a sports sting, and a station ID that speaks the station name over a short musical hit. Each corner has its own themed sting too: 8-bit chiptune for the Pokémon of the day, an anime-opening hit for anime and manga, arcade synthwave for pop culture, idol pop for the holo corner, and a waddling tuba march with a quack for Kugo. Swap any of them for your own MP3 in `config/radio.yaml`.
 - **Clean transitions:** segments wait for the current song to end (`segment_timing: after_song`). The morning news is right on time instead (`timing: duck`): at the exact minute the song drops to a quiet background under the voice and plays out its end there. A third mode, `fade`, fades the song out at the segment's time. The voice says which it is: "It's five o'clock, and we interrupt this song for the morning news", or "It's two past three: we're two minutes late with the local news, but that song deserved to finish" (or, now and then, that it's right on time). You can add an optional sting before segments and a music bed under the voice.
 - **Live football flashes** from ESPN's public scoreboards (free, no key, usually about a minute behind TV). Between matches it costs one small request per league every 30 minutes. While one of your teams plays, it makes one request every 30 s. The `matches` block adds today's games and results to any scheduled segment.
 - **Your day:** in the morning it reads today's calendar events (training, appointments, all-day events, the moon phase) and the birthdays and anniversaries of today and tomorrow. In the evening it reminds you of tomorrow's birthdays.
-- **Kugo updates:** every two hours, a report on Kugo's journey from vitrua.top: where he's going, how far he is, his arrival time, a fact about his destination, the weather where he is, the vote for his next stop and the latest cheers. Each report is a different mix. There's also a short bulletin right after he reaches a city.
-- **Weather and sun data** from Open-Meteo (free, no key). Cities are configurable (Lugano and Zurich by default). After 17:00 it gives tomorrow's forecast, and after sunset tomorrow's sunrise.
+- **Countdown to appointments:** write "radio countdown" in a calendar event's title or description. From 90 minutes before it, the voice tells you after every song how long is left, friendly at first and then more and more pushy ("Eleven minutes! I'm not playing another song until you're out of that door!"). At the exact time an alarm goes off and the voice tells you it's time. The page's schedule shows it.
+- **Kugo updates:** every two hours by day and every hour at night, a report on Kugo's journey from vitrua.top: where he's going, how far he is, his arrival time, a fact about his destination, the weather where he is, the vote for his next stop and the latest cheers. Each report is a different mix. There's also a short bulletin right after he reaches a city.
+- **Weather and sun data** from Open-Meteo (free, no key). Cities are configurable (Lugano and Zurich by default). After 17:00 it gives tomorrow's forecast, and after sunset tomorrow's sunrise. The news blocks say how long until sunset by day and how long until sunrise at night, and a night weather update airs at 23:30, 01:30 and 03:30.
 - **Italian fallback:** when the English sources have too little on a topic (Treviso, Italian sport), the voice says so and an Italian voice reads headlines from the Italian press. Any category can do this with `fallback:` in the config.
-- **News** from any RSS or Atom feed, or straight from a **Google News search** (`google:Treviso`). Headlines are never read twice, the same story from two sources is only read once, and dead feeds are skipped. Segments can air "sometimes" (`chance: 0.5`).
+- **News** from any RSS or Atom feed, or straight from a **Google News search** (`google:Treviso`). Headlines are never read twice, the same story from two sources is only read once, and dead feeds are skipped. Local and country news read at most one sports story while there's other news, so Lugano isn't only its hockey team. Segments can air "sometimes" (`chance: 0.5`).
 - **The config hot-reloads:** save `config/radio.yaml` and everything not yet on air is re-planned within about 15 s.
-- **A web page** at `/` with play/stop, now playing, the script of the segment on air, what's coming up, and buttons to **preview any segment**.
-- **The stream works in any player** (VLC, foobar, phone radio apps, Home Assistant) and shows the current song title (ICY metadata).
+- **A web page** at `/` with play/stop, a volume slider, now playing with the cover art, the song's lyrics (synced lines follow the song when the file has them), the script of the segment on air, what's coming up, today's and tomorrow's schedule, and buttons to **preview any segment**.
+- **The stream works in any player** (VLC, foobar, phone radio apps, Home Assistant). It sends the current song as "Artist - Title" and a link to its cover art (ICY StreamTitle and StreamUrl), so players that read radio metadata (Feishin, Psysonic, Symfonium...) show them. Navidrome's own web player shows only the station name for any radio stream.
 
 ## Setup on the server
 
@@ -128,14 +131,17 @@ The playlists are made public so the `radio` user can play them (`source: { play
 
 ## Daily features
 
-Each feature keeps the same subject all day, chosen by date, so a restart changes nothing. Each of its three airings says something new:
+Each feature keeps the same subject all day, chosen by date, so a restart changes nothing. Every airing tells the whole story (about a minute and a half), so it doesn't matter which one you catch; only the last of the day says goodbye until tomorrow.
 
-| Feature | Source | 1st airing | 2nd | 3rd |
-|---|---|---|---|---|
-| Pokémon of the day | PokéAPI | who it is: number, type, region, a Pokédex entry | size, abilities, habitat | evolution, best stat, rarity |
-| Anime / manga of the day (alternating) | AniList (top 600 by popularity) | spoiler-free premise | studio or author, episodes, genres, themes, fan score | behind-the-scenes curiosities from Wikipedia |
-| Pop culture corner | Wikidata (the 150 best-known per category) + Wikipedia | what it is | curiosities | more curiosities |
-| Holo corner | Virtual YouTuber Wiki + Google News | profile, personality, debut, fan name | trivia | latest happenings this year, a hololive headline |
+| Feature | Source | What it covers |
+|---|---|---|
+| Pokémon of the day | PokéAPI + Wikipedia | number, type, region, size, abilities, habitat, evolutions, best stat, rarity, several Pokédex entries, and design and history curiosities when it has its own Wikipedia article |
+| Anime / manga of the day (alternating) | AniList (top 600 by popularity) + Wikipedia | spoiler-free premise, studio or author, episodes, genres, themes, fan score, up to six behind-the-scenes curiosities |
+| Pop culture corner | Wikidata (the 150 best-known per category) + Wikipedia | what it is, then up to seven curiosities from every part of its article |
+| Holo corner | Virtual YouTuber Wiki + Google News | profile, personality, debut, fan name, birthday, four pieces of trivia, her latest happenings, two hololive headlines |
+| Horror corner (21:45, 23:50, 02:20) | Creepypasta Wiki | a whole creepypasta / nosleep-style story (about 3 to 10 minutes) read in a slow, deep voice, with its title and author. The evening and the small hours after it share one story; a new one comes each night |
+
+**Horror corner details:** stories come from the Creepypasta Wiki's story categories (Reddit stories, ghosts, monsters, places, rituals, the public-domain archive and more), skipping poems and video-based ones. The user stories there are licensed CC BY-SA, so each reading credits the author and the wiki. Reddit's own r/nosleep isn't used: those stories belong to their authors and Reddit blocks automated reading. Speaking a story takes a few minutes of CPU, so the radio does it in the background about three hours before the first airing and keeps it (in `data/tts-cache`, cleared after three days) for the other airings. If the station starts too late for that, the first airing is skipped and the later ones play it.
 
 The anime, games, Pokémon and hololive headlines are read in the news blocks: the weekday news at 12:00 and 18:00, and the weekend news at 13:00.
 
@@ -160,7 +166,7 @@ Live football flashes are only produced while someone is listening. Back-announc
 - **Silence and "Planner: …" on the page:** usually Navidrome. Run `python -m radio check`. Common causes are a wrong password, a playlist that isn't public, or the wrong network.
 - **A team's match isn't followed:** `check` lists the ESPN leagues it can reach and the matches it found for today and tomorrow. A league marked NOT AVAILABLE has a wrong code. To find the right one, open `https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard` and look at the league of a match in that competition.
 - **A feed reads nothing:** `check` lists items per feed. Some sites block unknown clients, so swap in another feed.
-- **The voice is quieter or louder than the music:** change `voice.loudness` (−14 is louder, −18 is quieter).
+- **The voice is quieter or louder than the music:** change `voice.loudness` (−11 is louder, −15 is quieter). Songs are all brought to `voice.music_loudness`.
 - **Starting over:** stop the container and delete `data/state.json`.
 
 ## Code map
@@ -170,15 +176,16 @@ Live football flashes are only produced while someone is listening. Back-announc
 | `radio/playout.py` | the timeline: picks songs, places segments at their times, inserts live flashes, persists state |
 | `radio/streamer.py` | on-demand broadcaster: wall-clock-paced PCM → one ffmpeg MP3 encoder → all listeners |
 | `radio/segments.py` | writes the segment scripts |
-| `radio/phrases.py` | every sentence the voice can say (650+, grouped by topic) |
+| `radio/phrases.py` | every sentence the voice can say (2,400+, grouped by topic) |
 | `radio/sources.py` | Open-Meteo weather/sun, RSS and Google News headlines |
 | `radio/sports.py` | live football: finds your teams' matches, turns score changes into flashes |
 | `radio/formats.py` | the daily features: Pokémon, anime/manga, pop culture corner, holo corner |
 | `radio/kugo.py` | Kugo's journey: reads the Kugo API and the city facts from vitrua.top, builds the updates |
-| `radio/personal.py` | calendar (.ics) events and birthdays |
+| `radio/personal.py` | calendar (.ics) events, birthdays and "radio countdown" appointments |
+| `radio/levels.py` | measures each song's loudness and silent ends, for even levels and tight crossfades |
 | `radio/jingles.py` | composes and synthesizes the jingles (no samples) |
 | `radio/tts.py` | Kokoro TTS (loaded on demand) + ffmpeg mastering (loudness, sting, bed) |
-| `radio/navidrome.py` | Subsonic API client |
+| `radio/navidrome.py` | Subsonic API client: songs, cover art, lyrics |
 | `radio/web.py`, `radio/static/index.html` | stream endpoint with ICY titles, JSON API, player page |
 | `radio/config.py` | YAML loading, defaults, validation, hot reload |
 | `tools/itunes_to_navidrome.py` | recreates your iTunes playlists in Navidrome |

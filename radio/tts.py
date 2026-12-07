@@ -1,6 +1,7 @@
 """Kokoro text-to-speech, loaded only while rendering and freed afterwards."""
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import subprocess
@@ -25,6 +26,8 @@ MODEL_URLS = {
 
 PARAGRAPH_PAUSE = 0.45
 RATE = 44100
+CACHE_MIN_CHARS = 250       # long paragraphs (stories) are kept, so a repeat airing doesn't re-speak them
+CACHE_DAYS = 3
 
 
 def ensure_models(model: str, voices: str) -> None:
@@ -43,7 +46,8 @@ def ensure_models(model: str, voices: str) -> None:
 
 
 class TTS:
-    def __init__(self):
+    def __init__(self, cache_dir: str | Path | None = None):
+        self.cache_dir = Path(cache_dir) if cache_dir else None
         self._kokoro = None
         self._lock = threading.Lock()
         self._last_used = 0.0
@@ -64,6 +68,63 @@ class TTS:
             with self._lock:
                 self._kokoro = None
                 log.info("voice model unloaded (idle)")
+
+    def _cache_path(self, voice: str, text: str, vcfg: dict) -> Path | None:
+        if not self.cache_dir or (len(text) < CACHE_MIN_CHARS and not vcfg.get("cache_all")):
+            return None
+        key = hashlib.sha1(f"{voice}|{vcfg.get('speed', 1.0)}|{vcfg['model']}|{text}".encode()).hexdigest()
+        return self.cache_dir / f"{key}.flac"
+
+    def _speak(self, k, paragraph: str, vcfg: dict, styles: dict) -> tuple[np.ndarray, int]:
+        """One paragraph as float32 samples (from the cache when it was spoken before)."""
+        voice, text = split_voice(paragraph)
+        voice = voice or vcfg["voice"]
+        path = self._cache_path(voice, text, vcfg)
+        if path and path.exists():
+            data, sr = sf.read(path, dtype="float32")
+            os.utime(path)
+            return data, sr
+        if voice not in styles:
+            styles[voice] = self._style(k, voice)
+        samples, sr = k.create(text, voice=styles[voice], speed=float(vcfg.get("speed", 1.0)),
+                               lang=voice_lang(voice.split(":")[0].split("+")[0]))
+        samples = samples.astype(np.float32)
+        if path:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                sf.write(path.with_suffix(".tmp.flac"), samples, sr)
+                path.with_suffix(".tmp.flac").replace(path)
+            except OSError as e:
+                log.warning("speech cache: %s", e)
+        return samples, sr
+
+    def warm(self, paragraphs: list[str], vcfg: dict) -> int:
+        """Speak long paragraphs ahead of time into the cache, one at a time (other segments can render
+        in between). Returns how many were spoken now."""
+        done = 0
+        for p in paragraphs:
+            voice, text = split_voice(p)
+            path = self._cache_path(voice or vcfg["voice"], text, vcfg)
+            if not path or path.exists():
+                continue
+            with self._lock:
+                k = self._load(vcfg["model"], vcfg["voices"])
+                self._speak(k, p, vcfg, {})
+                self._last_used = time.time()
+            done += 1
+        self.prune()
+        return done
+
+    def prune(self) -> None:
+        if not self.cache_dir or not self.cache_dir.exists():
+            return
+        old = time.time() - CACHE_DAYS * 86400
+        for f in self.cache_dir.glob("*.flac"):
+            try:
+                if f.stat().st_mtime < old:
+                    f.unlink()
+            except OSError:
+                pass
 
     def voices(self, vcfg: dict) -> list[str]:
         with self._lock:
@@ -88,13 +149,8 @@ class TTS:
             chunks, sr = [], 24000
             styles: dict[str, object] = {}
             for p in paragraphs:
-                voice, text = split_voice(p)
-                voice = voice or vcfg["voice"]
-                if voice not in styles:
-                    styles[voice] = self._style(k, voice)
-                samples, sr = k.create(text, voice=styles[voice], speed=float(vcfg.get("speed", 1.0)),
-                                       lang=voice_lang(voice.split(":")[0].split("+")[0]))
-                chunks.append(samples.astype(np.float32))
+                samples, sr = self._speak(k, p, vcfg, styles)
+                chunks.append(samples)
                 chunks.append(np.zeros(int(sr * PARAGRAPH_PAUSE), dtype=np.float32))
             self._last_used = time.time()
         audio = np.concatenate(chunks) if chunks else np.zeros(sr, dtype=np.float32)

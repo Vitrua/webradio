@@ -9,6 +9,9 @@
   auto:popculture  ~3.5 s  retro arcade / synthwave: laser zap, pulsing bass, gated snare
   auto:holo        ~3.5 s  idol pop: glockenspiel melody, handclaps, sparkle
   auto:kugo        ~3.5 s  a duck's march: waddling tuba, whistle, and a quack
+  auto:alarm       ~3.4 s  alarm clock: bursts of digital beeps (calendar "radio countdown" alarms)
+  auto:countdown   ~1.8 s  a clock ticking faster, then a bell (before each countdown reminder)
+  auto:horror      ~4.6 s  drone, a wobbly music box, a heartbeat and a dissonant hit
 
 Anywhere a jingle file is accepted in radio.yaml, "auto:<name>" uses these; a path uses your own file.
 They are generated once into /data/jingles (the station ID again if the name or voice changes).
@@ -30,7 +33,8 @@ import soundfile as sf
 
 log = logging.getLogger("radio.jingles")
 SR = 44100
-NAMES = ("news", "upnext", "sports", "station_id", "pokemon", "anime", "popculture", "holo", "kugo")
+NAMES = ("news", "upnext", "sports", "station_id", "pokemon", "anime", "popculture", "holo", "kugo",
+         "alarm", "countdown", "horror")
 VERSIONS = {"news": 2, "upnext": 3}  # bump when a design changes, so the new one is composed
 
 
@@ -501,8 +505,108 @@ def _kugo():
     return m.buf, 0
 
 
+def beep(f: float, dur: float) -> np.ndarray:
+    """Digital alarm-clock beep: a square-ish tone with hard edges."""
+    t = _t(dur)
+    tone = np.tanh(3 * np.sin(2 * np.pi * f * t)) * 0.5
+    env = np.ones_like(t)
+    edge = int(0.004 * SR)
+    env[:edge] = np.linspace(0, 1, edge)
+    env[-edge:] = np.linspace(1, 0, edge)
+    return tone * env
+
+
+def tick(f: float = 1800, dur: float = 0.12, seed: int = 9) -> np.ndarray:
+    """A clock tick: a click with a woodblock body."""
+    t = _t(dur)
+    click = np.random.default_rng(seed).standard_normal(len(t)) * np.exp(-t / 0.002) * 0.4
+    body = (np.sin(2 * np.pi * f * t) + 0.5 * np.sin(2 * np.pi * f * 0.5 * t)) * np.exp(-t / 0.035) * 0.6
+    return click + body
+
+
+def _alarm():
+    """~3.4 s alarm clock: three bursts of four beeps, the last burst higher."""
+    m = Mix(3.6)
+    for burst in range(3):
+        f = 2000 if burst < 2 else 2400
+        for k in range(4):
+            m.add(beep(f, 0.09), burst * 1.0 + k * 0.15, 0.9)
+    m.add(pad([72, 76, 79, 84], 1.0, 0.01, 0.7), 2.6, 0.35)
+    return m.buf, 0
+
+
+def _countdown():
+    """~1.8 s ticking clock speeding up, ending on a soft bell."""
+    m = Mix(2.2)
+    times, gap = [], 0.28
+    t = 0.0
+    while t < 1.3:
+        times.append(t)
+        t += gap
+        gap = max(0.1, gap * 0.85)
+    for i, t in enumerate(times):
+        m.add(tick(1900 if i % 2 else 1500, seed=i), t, 0.9, pan=0.2 if i % 2 else -0.2)
+    m.add(pad([57, 64, 69], times[-1] + 0.2, 0.4, 0.3), 0.0, 0.35)  # a quiet tense chord under the ticks
+    m.add(glock(hz(88), 1.0), times[-1] + 0.15, 0.6)
+    return m.buf, 0
+
+
+def drone(f: float, dur: float) -> np.ndarray:
+    """A dark, slowly breathing drone: three detuned saws, low-passed, swelling in."""
+    t = _t(dur)
+    out = np.zeros_like(t)
+    for detune in (0.995, 1.0, 1.007):
+        ph = 2 * np.pi * f * detune * t
+        out += sum(np.sin(k * ph) / k for k in range(1, 7))
+    out *= (0.6 + 0.4 * np.sin(2 * np.pi * 0.35 * t - np.pi / 2))  # breathing
+    env = np.clip(t / (dur * 0.45), 0, 1) ** 2 * np.clip((dur - t) / 0.6, 0, 1)
+    return out * env * 0.12
+
+
+def music_box(f: float, dur: float = 1.4, wobble: float = 0.012) -> np.ndarray:
+    """A music-box note, slightly out of tune and wavering, like an old wind-up toy."""
+    t = _t(dur)
+    vib = 1 + wobble * np.sin(2 * np.pi * 4.3 * t)
+    ph = 2 * np.pi * np.cumsum(f * vib) / SR
+    out = np.sin(ph) * _env(len(t), 0.002, 0.7) + 0.3 * np.sin(3.98 * ph) * _env(len(t), 0.001, 0.15)
+    return out * 0.3
+
+
+def heartbeat() -> np.ndarray:
+    """Lub-dub: two soft, very low thumps."""
+    n = int(0.6 * SR)
+    t = np.arange(n) / SR
+    beat = lambda s, a: np.where(t >= s, np.sin(2 * np.pi * 48 * (t - s)) * np.exp(-(t - s) / 0.07) * a, 0)  # noqa: E731
+    return beat(0.0, 0.9) + beat(0.22, 0.65)
+
+
+def reverse_swell(dur: float = 1.6, seed: int = 13) -> np.ndarray:
+    """Noise that rises and stops dead, like a reversed cymbal."""
+    t = _t(dur)
+    noise = np.random.default_rng(seed).standard_normal(len(t))
+    noise = np.convolve(noise, np.ones(6) / 6, mode="same")
+    return noise * (t / dur) ** 3 * 0.25
+
+
+def _horror():
+    """~4.6 s: drone, a wobbly music box in a minor key, a heartbeat, a sudden dissonant hit."""
+    m = Mix(4.8)
+    m.add(drone(hz(28), 4.6), 0.0, 1.0)
+    for i, (n, at) in enumerate([(76, 0.3), (79, 0.75), (83, 1.2), (82, 1.65), (79, 2.1), (75, 2.55)]):
+        m.add(music_box(hz(n)), at, 0.7, pan=-0.3 + 0.12 * i)
+    m.add(heartbeat(), 1.6, 0.8)
+    m.add(heartbeat(), 2.45, 0.9)
+    m.add(reverse_swell(1.2), 2.0, 0.9)
+    hit = 3.2
+    m.add(kick(0.6), hit, 0.9)
+    m.add(pad([40, 46, 47, 53, 58], 1.5, 0.005, 1.3), hit, 0.8)   # a cluster with a tritone in it
+    m.add(music_box(hz(70), 1.4, wobble=0.03), hit + 0.05, 0.5)
+    return m.buf, 0
+
+
 COMPOSE = {"news": _news, "upnext": _upnext, "sports": _sports, "station_id": _station_id,
-           "pokemon": _pokemon, "anime": _anime, "popculture": _popculture, "holo": _holo, "kugo": _kugo}
+           "pokemon": _pokemon, "anime": _anime, "popculture": _popculture, "holo": _holo, "kugo": _kugo,
+           "alarm": _alarm, "countdown": _countdown, "horror": _horror}
 
 
 def _master(buf: np.ndarray, out: str, target: float = -16.0) -> None:

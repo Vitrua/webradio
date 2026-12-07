@@ -10,6 +10,7 @@ services:
     environment:
       - TZ=Europe/Zurich
       - NAVIDROME_PASSWORD=${RADIO_NAVIDROME_PASSWORD}
+      - RADIO_STREAM_KEY=${RADIO_STREAM_KEY}         # so the cover-art links in the stream carry the key
     volumes:
       - /home/giacomo/webradio/config:/config        # radio.yaml + jingles
       - /home/giacomo/webradio/data:/data            # playout state + rendered segments
@@ -29,7 +30,7 @@ services:
       # Private stream link for apps that can't log in (Symfonium, VLC on Android, smart speakers):
       #   https://radio.vitrua.top/stream.mp3?key=<RADIO_STREAM_KEY>
       # Only the stream is reachable this way; the page and the API still ask for the password.
-      - "traefik.http.routers.radio-key.rule=Host(`radio.vitrua.top`) && Path(`/stream.mp3`) && Query(`key`, `${RADIO_STREAM_KEY:?set RADIO_STREAM_KEY in .env}`)"
+      - "traefik.http.routers.radio-key.rule=Host(`radio.vitrua.top`) && (Path(`/stream.mp3`) || PathPrefix(`/art/`)) && Query(`key`, `${RADIO_STREAM_KEY:?set RADIO_STREAM_KEY in .env}`)"
       - "traefik.http.routers.radio-key.priority=1000"
       - "traefik.http.routers.radio-key.entrypoints=websecure"
       - "traefik.http.routers.radio-key.tls.certresolver=myresolver"

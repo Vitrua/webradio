@@ -17,7 +17,7 @@ import logging
 import random
 import re
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import aiohttp
@@ -361,47 +361,63 @@ class Features:
                 "legendary": sp.get("is_legendary"), "mythical": sp.get("is_mythical"), "baby": sp.get("is_baby"),
                 "capture_rate": sp.get("capture_rate"), "prev": pretty(prev["name"]) if prev else "", "next": nxt,
                 "best_stat": STAT_NAMES.get(best, best), "best_value": stats.get(best, 0), "entries": entries,
+                "facts": await self._pokemon_facts(names.get("en") or pretty(sp["name"])),
             }
-        return await self._cached(f"pokemon:{d}", 86400, fetch, disk=True)
+        return await self._cached(f"pokemon2:{d}", 86400, fetch, disk=True)
+
+    async def _pokemon_facts(self, name: str) -> list[str]:
+        """Design, history and trivia from the Pokémon's own Wikipedia article, when it has one."""
+        try:
+            title = await self.wiki_search(f"{name} Pokémon species", name)
+            if not title or name.lower() not in title.lower() or title.lower().startswith("list of"):
+                return []
+            art = await self.wiki_article(title)
+            facts = [f for f in self.curiosities(art, 6) if name.lower() in f.lower() or f.lower().startswith(("it ", "its ", "the "))]
+            lead = [x for x in sentences(unbracket(art["lead"]))[1:4] if readable(x, 240)]
+            return (lead[:1] + facts)[:5]
+        except Exception as e:
+            log.info("pokemon facts for %s: %s", name, e)
+            return []
 
     async def pokemon(self, P, when: datetime, part: int, ctx: dict) -> list[str]:
+        """The whole story every time: who it is, size and abilities, evolutions, the Pokédex, curiosities."""
         p = await self.pokemon_data(when.date())
         a = {**ctx, "name": p["name"], "number": _num(p["number"]), "genus": p["genus"] or "Pokémon",
              "types": _and([t.title() for t in p["types"]]), "region": p["region"]}
+        a["a_types"] = ("an " if a["types"][:1] in "AEIOU" else "a ") + a["types"]
         entries = p["entries"] or []
-        out = []
-        if part == 0:
-            out += [P.pick("pokemon_title", **a), P.pick("pokemon_intro" if p["region"] else "pokemon_intro_short", **a)]
-            if p["legendary"] or p["mythical"]:
-                out.append(P.pick("pokemon_mythical" if p["mythical"] else "pokemon_legendary", **a))
-        else:
-            out.append(P.pick("pokemon_again", **a))
-        if part == 1:
-            out.append(P.pick("pokemon_size", height=_measure(p["height"], "metre"),
-                              weight=_measure(p["weight"], "kilogram"), **a))
-            if p["abilities"]:
-                line = P.pick("pokemon_abilities", abilities=_and(p["abilities"]), **a)
-                if p["hidden"]:
-                    line += " " + P.pick("pokemon_hidden", hidden=_and(p["hidden"]), **a)
-                out.append(line)
-            if p["habitat"]:
-                out.append(P.pick("pokemon_habitat", habitat=p["habitat"], **a))
-        if part == 2:
-            if p["prev"]:
-                out.append(P.pick("pokemon_evolves_from", prev=p["prev"], **a))
-            if p["next"]:
-                out.append(P.pick("pokemon_evolves_into", next=_or(p["next"]), **a))
-            if not p["prev"] and not p["next"]:
-                out.append(P.pick("pokemon_no_evolution", **a))
-            if p["best_stat"]:
-                out.append(P.pick("pokemon_stat", stat=p["best_stat"], value=_num(p["best_value"]), **a))
-            if p["capture_rate"] is not None and p["capture_rate"] <= 10:
-                out.append(P.pick("pokemon_rare", **a))
-            if p["japanese"] and p["japanese"].lower() != p["name"].lower() and p["japanese"].isascii():
-                out.append(P.pick("pokemon_japanese", japanese=p["japanese"], **a))
+        out = [P.pick("pokemon_title", **a), P.pick("pokemon_intro" if p["region"] else "pokemon_intro_short", **a)]
+        if p["legendary"] or p["mythical"]:
+            out.append(P.pick("pokemon_mythical" if p["mythical"] else "pokemon_legendary", **a))
         if entries:
-            out.append(P.pick("pokemon_entry", entry=entries[part % len(entries)].rstrip("."), **a))
-        out.append(P.pick("pokemon_outro" if part == 2 else "pokemon_bye", **a))
+            out.append(P.pick("pokemon_entry", entry=entries[0].rstrip("."), **a))
+        out.append(P.pick("pokemon_size", height=_measure(p["height"], "metre"),
+                          weight=_measure(p["weight"], "kilogram"), **a))
+        if p["abilities"]:
+            line = P.pick("pokemon_abilities", abilities=_and(p["abilities"]), **a)
+            if p["hidden"]:
+                line += " " + P.pick("pokemon_hidden", hidden=_and(p["hidden"]), **a)
+            out.append(line)
+        if p["habitat"]:
+            out.append(P.pick("pokemon_habitat", habitat=p["habitat"], **a))
+        if p["prev"]:
+            out.append(P.pick("pokemon_evolves_from", prev=p["prev"], **a))
+        if p["next"]:
+            out.append(P.pick("pokemon_evolves_into", next=_or(p["next"]), **a))
+        if not p["prev"] and not p["next"]:
+            out.append(P.pick("pokemon_no_evolution", **a))
+        if p["best_stat"]:
+            out.append(P.pick("pokemon_stat", stat=p["best_stat"], value=_num(p["best_value"]), **a))
+        if p["capture_rate"] is not None and p["capture_rate"] <= 10:
+            out.append(P.pick("pokemon_rare", **a))
+        if p["japanese"] and p["japanese"].lower() != p["name"].lower() and p["japanese"].isascii():
+            out.append(P.pick("pokemon_japanese", japanese=p["japanese"], **a))
+        facts = p.get("facts") or []
+        # more Pokédex entries, more of them when Wikipedia has little to say
+        for e in entries[1:1 + max(1, 4 - len(facts))]:
+            out.append(P.pick("pokemon_entry_more", entry=e.rstrip("."), **a))
+        out += _facts(P, facts, "pokemon_curiosity", a)
+        out.append(P.pick("pokemon_outro" if part == 2 else "pokemon_close", **a))
         return out
 
     # ---- Anime / manga of the day ---------------------------------------
@@ -434,48 +450,44 @@ class Features:
             tags = [t["name"] for t in m.get("tags", []) if t["rank"] >= 60 and not t["isGeneralSpoiler"]
                     and not t["isMediaSpoiler"] and not t.get("isAdult")][:3]
             wiki = await self.wiki_search(f'"{title}" {"anime" if kind == "ANIME" else "manga"}', title)
-            facts = self.curiosities(await self.wiki_article(wiki), 4) if wiki else []
-            return {"kind": kind, "title": title, "synopsis": first_sentences(unbracket(first_para), 3, 420),
+            facts = self.curiosities(await self.wiki_article(wiki), 6) if wiki else []
+            return {"kind": kind, "title": title, "synopsis": first_sentences(unbracket(first_para), 4, 560),
                     "format": FORMAT_WORDS.get(m.get("format") or "", "series"), "year": (m.get("startDate") or {}).get("year"),
                     "episodes": m.get("episodes"), "chapters": m.get("chapters"), "volumes": m.get("volumes"),
                     "studio": ((m.get("studios") or {}).get("nodes") or [{}])[0].get("name", ""), "maker": maker,
                     "source": SOURCE_WORDS.get(m.get("source") or "", ""), "genres": m.get("genres") or [],
                     "tags": tags, "score": m.get("averageScore"), "status": m.get("status"), "facts": facts}
-        return await self._cached(f"anime:{d}", 86400, fetch, disk=True)
+        return await self._cached(f"anime2:{d}", 86400, fetch, disk=True)
 
     async def anime(self, P, when: datetime, part: int, ctx: dict) -> list[str]:
+        """The whole story every time: what it is, a spoiler-free synopsis, who made it, curiosities."""
         x = await self.anime_data(when.date())
         kw = "anime" if x["kind"] == "ANIME" else "manga"
         a = {**ctx, "title": x["title"], "kind": kw, "format": x["format"], "year": speech.year(x["year"]) if x["year"] else "",
              "genres": _and([g.lower() for g in x["genres"][:3]])}
-        out = [P.pick(f"{kw}_title" if part == 0 else "anime_again", **a)]
-        if part == 0:
-            out.append(P.pick("anime_intro" if x["year"] else "anime_intro_short", **a))
-            if x["synopsis"]:
-                out.append(P.pick("anime_synopsis", synopsis=x["synopsis"].rstrip("."), **a))
-        elif part == 1:
-            if kw == "anime" and x["studio"]:
-                count = f"{_num(x['episodes'])} episodes" if x["episodes"] and x["episodes"] > 1 else ""
-                out.append(P.pick("anime_studio" if not count else "anime_studio_eps", studio=x["studio"], episodes=count, **a))
-            elif kw == "manga" and x["maker"]:
-                out.append(P.pick("manga_author", author=x["maker"], **a))
-            if x["source"] and kw == "anime":
-                key = "anime_original" if x["source"] == SOURCE_WORDS["ORIGINAL"] else "anime_source"
-                out.append(P.pick(key, source=x["source"], **a))
-            if x["genres"]:
-                out.append(P.pick("anime_genres", **a))
-            if x["tags"]:
-                out.append(P.pick("anime_tags", tags=_and([t.lower() for t in x["tags"]]), **a))
-            if x["score"]:
-                out.append(P.pick("anime_score", score=_num(x["score"]), **a))
-        else:
-            facts = x["facts"]
-            if facts:
-                out += [P.pick("anime_curiosity", fact=f.rstrip("."), **a) for f in facts[:2]]
-            else:
-                out.append(P.pick("anime_recap", **a))
-            out.append(P.pick("anime_recommend", **a))
-        out.append(P.pick("anime_outro" if part == 2 else "anime_bye", **a))
+        out = [P.pick(f"{kw}_title", **a), P.pick("anime_intro" if x["year"] else "anime_intro_short", **a)]
+        if x["synopsis"]:
+            out.append(P.pick("anime_synopsis", synopsis=x["synopsis"].rstrip("."), **a))
+        if kw == "anime" and x["studio"]:
+            count = f"{_num(x['episodes'])} episodes" if x["episodes"] and x["episodes"] > 1 else ""
+            out.append(P.pick("anime_studio" if not count else "anime_studio_eps", studio=x["studio"], episodes=count, **a))
+        elif kw == "manga" and x["maker"]:
+            out.append(P.pick("manga_author", author=x["maker"], **a))
+        if x["source"] and kw == "anime":
+            key = "anime_original" if x["source"] == SOURCE_WORDS["ORIGINAL"] else "anime_source"
+            out.append(P.pick(key, source=x["source"], **a))
+        if x["genres"]:
+            out.append(P.pick("anime_genres", **a))
+        if x["tags"]:
+            out.append(P.pick("anime_tags", tags=_and([t.lower() for t in x["tags"]]), **a))
+        if x["score"]:
+            out.append(P.pick("anime_score", score=_num(x["score"]), **a))
+        facts = x["facts"]
+        out += _facts(P, facts, "anime_curiosity", a)
+        if not facts:
+            out.append(P.pick("anime_recap", **a))
+        out.append(P.pick("anime_recommend", **a))
+        out.append(P.pick("anime_outro" if part == 2 else "anime_close", **a))
         return out
 
     # ---- Pop culture corner ---------------------------------------------
@@ -501,26 +513,20 @@ class Features:
         async def fetch():
             title = pick_of_day(await self.pop_list(cat), d, f"pop-{cat[0]}")
             art = await self.wiki_article(title)
-            lead = first_sentences(unbracket(art["lead"]), 2, 360)
+            lead = first_sentences(unbracket(art["lead"]), 4, 620)
             return {"category": cat[1], "title": re.sub(r"\s*\(.*\)$", "", art["title"]),
-                    "summary": lead, "facts": self.curiosities(art, 5)}
-        return await self._cached(f"popday:{d}", 86400, fetch, disk=True)
+                    "summary": lead, "facts": self.curiosities(art, 7)}
+        return await self._cached(f"popday2:{d}", 86400, fetch, disk=True)
 
     async def popculture(self, P, when: datetime, part: int, ctx: dict) -> list[str]:
+        """The whole story every time: what it is, then curiosities from every part of its article."""
         x = await self.pop_data(when.date())
         a = {**ctx, "title": x["title"], "category": x["category"]}
-        out = [P.pick("pop_title" if part == 0 else "pop_again", **a)]
-        facts = x["facts"]
-        if part == 0:
-            out.append(P.pick("pop_intro", **a))
-            if x["summary"]:
-                out.append(P.pick("pop_summary", summary=x["summary"].rstrip("."), **a))
-        else:
-            chosen = facts[(part - 1) * 2:(part - 1) * 2 + 2] or facts[:1]
-            out += [P.pick("pop_curiosity", fact=f.rstrip("."), **a) for f in chosen]
-            if not chosen and x["summary"]:
-                out.append(P.pick("pop_summary", summary=x["summary"].rstrip("."), **a))
-        out.append(P.pick("pop_outro" if part == 2 else "pop_bye", **a))
+        out = [P.pick("pop_title", **a), P.pick("pop_intro", **a)]
+        if x["summary"]:
+            out.append(P.pick("pop_summary", summary=x["summary"].rstrip("."), **a))
+        out += _facts(P, x["facts"], "pop_curiosity", a)
+        out.append(P.pick("pop_outro" if part == 2 else "pop_close", **a))
         return out
 
     # ---- Holo corner ------------------------------------------------------
@@ -566,6 +572,7 @@ class Features:
         return await self._cached("holo:members", 7 * 86400, fetch, disk=True)
 
     async def holo(self, P, when: datetime, part: int, ctx: dict, item: dict) -> list[str]:
+        """The whole story every time: who she is, her personality, trivia, what she's been up to, news."""
         members = await self.holo_members()
         if not members:
             return []
@@ -573,47 +580,191 @@ class Features:
         born_today = [m["name"] for m in members if m["birthday"].strip().lower() == today.lower()]
         m = pick_of_day(members, when.date(), "holomem")
         a = {**ctx, "name": m["name"]}
-        out = [P.pick("holo_title" if part == 0 else "holo_again", **a)]
-        if born_today and part in (0, 2):
+        out = [P.pick("holo_title", **a)]
+        if born_today:
             out.append(P.pick("holo_birthday_today", who=_and(born_today), **a))
         good = lambda xs: [x for x in xs if x and readable(x, 300)]  # noqa: E731
-        if part == 0:
-            out.append(P.pick("holo_member", **a))
-            if m["profile"] and readable(m["profile"], 300):
-                out.append(P.pick("holo_profile", profile=m["profile"].rstrip("."), **a))
-            if m["personality"] and readable(m["personality"], 340):
-                out.append(P.pick("holo_personality", text=m["personality"].rstrip("."), **a))
-            facts = []
-            if m["debut"]:
-                facts.append(P.pick("holo_debut", debut=_date_words(m["debut"]), **a))
-            if m["fans"]:
-                facts.append(P.pick("holo_fans", fans=re.sub(r"\s*\(.*?\)", "", m["fans"]), **a))
-            if m["birthday"]:
-                facts.append(P.pick("holo_birthday_info", birthday=m["birthday"], **a))
-            out += facts[:2]
-        elif part == 1:
-            trivia = good(m["trivia"])
-            random.Random(f"trivia-{when.date()}").shuffle(trivia)
-            out += [P.pick("holo_trivia", fact=t.rstrip("."), **a) for t in trivia[:2]]
-            if not trivia and m["profile"]:
-                out.append(P.pick("holo_profile", profile=m["profile"].rstrip("."), **a))
-        else:
-            events = good(m["events"])[-2:]
-            out += [P.pick("holo_event", event=e.rstrip("."), **a) for e in events]
-            if not events:
-                trivia = good(m["trivia"])
-                if trivia:
-                    out.append(P.pick("holo_trivia", fact=trivia[-1].rstrip("."), **a))
-            feeds = (self.cfg["feeds"].get(item.get("feed", "hololive")) or {}).get("feeds")
-            if feeds and self.sources:
-                heads = await self.sources.headlines(feeds, 1, {}, 72)
-                if heads:
-                    out.append(P.pick("holo_news", headline=speech.clean(heads[0]["title"]).rstrip("."), **a))
-        out.append(P.pick("holo_outro" if part == 2 else "holo_bye", **a))
+        out.append(P.pick("holo_member", **a))
+        if m["profile"] and readable(m["profile"], 300):
+            out.append(P.pick("holo_profile", profile=m["profile"].rstrip("."), **a))
+        if m["personality"] and readable(m["personality"], 340):
+            out.append(P.pick("holo_personality", text=m["personality"].rstrip("."), **a))
+        if m["debut"]:
+            out.append(P.pick("holo_debut", debut=_date_words(m["debut"]), **a))
+        if m["fans"]:
+            out.append(P.pick("holo_fans", fans=re.sub(r"\s*\(.*?\)", "", m["fans"]), **a))
+        if m["birthday"]:
+            out.append(P.pick("holo_birthday_info", birthday=m["birthday"], **a))
+        trivia = good(m["trivia"])
+        random.Random(f"trivia-{when.date()}").shuffle(trivia)
+        out += _facts(P, trivia[:4], "holo_trivia", a)
+        events = good(m["events"])[-3:]
+        out += [P.pick("holo_event", event=e.rstrip("."), **a) for e in events]
+        feeds = (self.cfg["feeds"].get(item.get("feed", "hololive")) or {}).get("feeds")
+        if feeds and self.sources:
+            heads = await self.sources.headlines(feeds, 2, {}, 72)
+            for h in heads:
+                out.append(P.pick("holo_news", headline=speech.clean(h["title"]).rstrip("."), **a))
+        out.append(P.pick("holo_outro" if part == 2 else "holo_close", **a))
         return out
 
 
+    # ---- Horror corner ----------------------------------------------------
+    # Stories from the Creepypasta Wiki (creepypasta.fandom.com): the user stories are CC BY-SA, so they
+    # can be read with credit to the author and the wiki; the archive also holds public-domain classics.
+    HORROR_API = "https://creepypasta.fandom.com/api.php"
+    HORROR_CATEGORIES = ["Reddit Pastas", "Ghosts", "Monsters", "Places", "Dreams/Sleep", "Disappearances",
+                         "Beings", "Weird", "Reality", "Ritual", "Mental Illness", "Crime", "Items/Objects",
+                         "Demon/Devil", "Lovecraftian", "Animals", "Nature", "Computers and Internet",
+                         "Diary/Journal", "Mirrors", "Historical Archive/PD"]
+    HORROR_SKIP = ["Poetry", "Videos", "Theory"]  # these don't work read aloud
+
+    async def horror_list(self) -> list[str]:
+        """Titles of stories that read well aloud (about 3 to 10 minutes). Cached a week."""
+        async def members(cat: str) -> dict[str, int]:
+            out, cont = {}, {}
+            while True:
+                d = await self._get(self.HORROR_API, action="query", generator="categorymembers",
+                                    gcmtitle=f"Category:{cat}", gcmnamespace="0", gcmlimit="500", prop="info",
+                                    format="json", **cont)
+                for pg in d.get("query", {}).get("pages", {}).values():
+                    out[pg["title"]] = int(pg.get("length", 0))
+                if "continue" not in d or len(out) > 6000:
+                    return out
+                cont = {k: v for k, v in d["continue"].items()}
+
+        async def fetch():
+            titles: dict[str, int] = {}
+            for cat in self.HORROR_CATEGORIES:
+                try:
+                    titles.update(await members(cat))
+                except Exception as e:
+                    log.info("horror category %s: %s", cat, e)
+            for cat in self.HORROR_SKIP:
+                try:
+                    for t in await members(cat):
+                        titles.pop(t, None)
+                except Exception:
+                    pass
+            return sorted(t for t, n in titles.items() if HORROR_MIN_BYTES <= n <= HORROR_MAX_BYTES)
+        return await self._cached("horror:list", 7 * 86400, fetch, disk=True)
+
+    async def horror_data(self, night: date) -> dict:
+        """The story of the night: {title, author, paragraphs}. Tries the next candidates if one doesn't read well."""
+        async def fetch():
+            titles = await self.horror_list()
+            if not titles:
+                return {}
+            order = list(range(len(titles)))
+            random.Random("horror").shuffle(order)
+            start = day_number(night)
+            for k in range(8):
+                title = titles[order[(start * 8 + k) % len(titles)]]
+                try:
+                    wt = (await self._get(self.HORROR_API, action="parse", page=title, prop="wikitext",
+                                          format="json"))["parse"]["wikitext"]["*"]
+                except Exception as e:
+                    log.info("horror story %s: %s", title, e)
+                    continue
+                story = horror_text(wt)
+                words = sum(len(x.split()) for x in story["paragraphs"])
+                if HORROR_MIN_WORDS <= words <= HORROR_MAX_WORDS and "<poem" not in wt.lower():
+                    return {"title": title, "author": story["author"], "paragraphs": story["paragraphs"],
+                            "words": words}
+            return {}
+        return await self._cached(f"horror:{night}", 2 * 86400, fetch, disk=True)
+
+    async def horror(self, P, when: datetime, rule: dict, ctx: dict) -> list[str]:
+        """The whole story every airing; the night's story runs from the evening into the small hours."""
+        night, last = horror_night(rule, when)
+        x = await self.horror_data(night)
+        if not x:
+            return []
+        a = {**ctx, "title": x["title"], "author": x["author"]}
+        out = [P.pick("horror_title", **a), P.pick("horror_intro" if x["author"] else "horror_intro_anon", **a),
+               P.pick("horror_setup", **a)]
+        out += x["paragraphs"]
+        out.append(P.pick("horror_credit" if x["author"] else "horror_credit_anon", **a))
+        out.append(P.pick("horror_last" if last else "horror_close", **a))
+        return out
+
+
+def horror_night(rule: dict, when: datetime) -> tuple[date, bool]:
+    """Which night a horror airing belongs to (an evening and the small hours after it are one night),
+    and whether it's that night's last airing."""
+    night = (when - timedelta(hours=12)).date()
+    shifted = lambda m: (m - 720) % 1440  # noqa: E731  minutes since noon
+    times = sorted(shifted(m) for m in rule.get("_at") or [])
+    now = shifted(when.hour * 60 + when.minute)
+    return night, bool(times) and now >= times[-1]
+
+
+HORROR_MIN_BYTES, HORROR_MAX_BYTES = 2500, 9000
+HORROR_MIN_WORDS, HORROR_MAX_WORDS = 400, 1500   # about 3 to 10 minutes read aloud
+
+
+def horror_text(wt: str) -> dict:
+    """Creepypasta Wiki markup -> {'author', 'paragraphs'}: the story as plain paragraphs to read."""
+    author = ""
+    m = re.search(r"\{\{\s*by(?:-user|-reddituser)?\s*\|\s*([^|}]+)", wt, re.I)
+    if m:
+        author = m.group(1).strip()
+    m = re.search(r"\|\s*author\s*=\s*([^|}\n]+)", wt)
+    if m and not author:
+        author = m.group(1).strip()
+    if re.search(r"\{\{\s*by-unknown", wt, re.I):
+        author = ""
+    t = re.sub(r"\{\|.*?\|\}", "", wt, flags=re.S)          # tables
+    t = re.sub(r"^\s*-{4,}\s*$", "", t, flags=re.M)            # horizontal rules
+    t = re.sub(r"\[\[(?:File|Image):[^\]]*\]\]", "", t, flags=re.I)
+    t = re.sub(r"<br\s*/?>", "\n", t, flags=re.I)
+    t = re.sub(r"^=+\s*(.*?)\s*=+\s*$", r"\n\n\1.\n\n", t, flags=re.M)  # headings: their own short paragraph
+    t = re.sub(r"^[*#:;]+\s*", "", t, flags=re.M)               # list and indent markers
+    paragraphs = []
+    for block in re.split(r"\n\s*\n", t):
+        text = clean_wikitext(block.replace("\n", " "))
+        text = re.sub(r"\s+", " ", text).strip(" ,")
+        if text and re.search(r"[A-Za-z]", text):
+            paragraphs.append(text)
+    # long paragraphs are split so each one is a comfortable chunk for the voice
+    out = []
+    for p in paragraphs:
+        while len(p) > 900:
+            cut = p.rfind(". ", 0, 700)
+            if cut < 200:
+                break
+            out.append(p[:cut + 1])
+            p = p[cut + 2:]
+        out.append(p)
+    return {"author": author, "paragraphs": out}
+
+
 # ---- small speech helpers -------------------------------------------------
+def _facts(P, facts: list[str], first_key: str, a: dict) -> list[str]:
+    """Curiosities in a row: the first with its corner's own lead-in, then 'and another thing...',
+    and the last as 'one last thing'."""
+    out = []
+    for i, f in enumerate(facts):
+        key = first_key if i == 0 else "corner_last" if i == len(facts) - 1 and len(facts) > 2 else "corner_more"
+        line = P.pick(key, fact="\x00", **a)
+        f = f.rstrip(".")
+        if re.search(r"(,|\bthat|\bthis:?) \x00", line):  # mid-sentence: "Plus, in 2008...", not "Plus, In 2008..."
+            f = _lower_first(f)
+        out.append(line.replace("\x00", f))
+    return out
+
+
+COMMON_STARTS = {"the", "in", "it", "its", "a", "an", "this", "these", "those", "during", "after", "before", "when",
+                 "according", "on", "at", "as", "for", "one", "some", "many", "while", "although", "since", "unlike",
+                 "with", "by", "from", "despite", "originally", "early", "later", "both", "each", "her", "his", "their",
+                 "she", "he", "they", "there", "several", "most", "all", "another", "following", "between", "over", "only"}
+
+
+def _lower_first(text: str) -> str:
+    word = text.split(" ", 1)[0]
+    return text[0].lower() + text[1:] if word.lower() in COMMON_STARTS and not word.isupper() else text
+
+
 def _num(n) -> str:
     n = int(n)
     if n < 1000:
