@@ -29,6 +29,7 @@ class Planner:
     def __init__(self, cfg, nav, sources, tts, data_dir: str):
         self.cfg = cfg
         self.nav = nav
+        self.sources = sources
         self.tts = tts
         self.data = Path(data_dir)
         (self.data / "segments").mkdir(parents=True, exist_ok=True)
@@ -150,6 +151,13 @@ class Planner:
         """Forget everything not yet on air (after a config change, or when a listener arrives)."""
         async with self._lock:
             keep_until = after or time.time() + 10
+            # a segment on air whose end already plays over the next song keeps that song: changing
+            # either while the segment plays would cut its tail or leave a hole
+            for it in self.items:
+                if it["start"] <= keep_until and it.get("talk_over_to"):
+                    nxt = next((x for x in self.items if x.get("id") == it["talk_over_to"]), None)
+                    if nxt is not None and nxt["start"] > keep_until:
+                        keep_until = nxt["start"]
             later = [it for it in self.items if it["start"] > keep_until]
             dropped = [it for it in later if not it.get("inserted")]
             for it in dropped:  # a riddle not asked after all, or its answer to be planned again
@@ -652,12 +660,17 @@ class Planner:
                      "slot_time": at, "timer": ev.get("timer")}
             cur = self.item_at(at)
             if cur is not None and cur.get("talk_over"):
-                self._untalk(cur)
+                if cur["start"] > time.time() + 8:
+                    self._untalk(cur)
+                else:  # on air: the alarm comes right after the song it talks into
+                    cur = self._past_talk_over(cur)
             if cur is not None and cur["kind"] == "song" and cur["end"] - at > 10 and at - cur["start"] > 5:
                 fade, idx = 1.5, self.items.index(cur)
                 rest = dict(cur, id=secrets.token_hex(4))
                 rest.pop("overlay", None)
                 rest.pop("fixed", None)
+                cur.pop("talk_over", None)  # the crossfade into the next song now belongs to the rest
+                cur.pop("talk_over_to", None)
                 orig_end = cur["end"]
                 cur["end"], cur["fade_out"] = at, fade
                 alarm.update(start=at, end=at + dur)
@@ -674,8 +687,7 @@ class Planner:
                     idx = next((i for i, it in enumerate(self.items) if it["start"] >= at), len(self.items))
                     start = at
                 nxt = self.items[idx] if idx < len(self.items) else None
-                if nxt is not None and nxt.get("overlay"):
-                    nxt.pop("overlay")
+                self._hand_over(cur, alarm, nxt)
                 alarm.update(start=start, end=start + dur)
                 self.items.insert(idx, alarm)
             self._normalize(from_index=self.items.index(alarm))
@@ -720,7 +732,7 @@ class Planner:
         path, dur = await self.render({"voice": voice}, paragraphs, {"sting": sting, "bed": ""})
         async with self._lock:
             t = time.time() + 5.0
-            cur = self.item_at(t)
+            cur = self._past_talk_over(self.item_at(t))
             items = self.items
             idx = items.index(cur) + 1 if cur is not None else next(
                 (i for i, it in enumerate(items) if it["start"] >= t), len(items))
@@ -738,16 +750,16 @@ class Planner:
                 while idx < len(items) and items[idx]["kind"] == "segment":
                     idx += 1
             prev = items[idx - 1] if idx > 0 else None
-            if prev is not None and prev.get("talk_over"):
-                self._untalk(prev)
+            if prev is not None and prev["kind"] == "segment" and prev.get("talk_over") and prev["start"] <= time.time() + 8:
+                prev = self._past_talk_over(prev)  # a voice on air already over the next song: after that song
+                idx = items.index(prev) + 1
             nxt = items[idx] if idx < len(items) else None
-            if nxt is not None and nxt.get("overlay"):
-                nxt.pop("overlay")
+            seg = {"kind": "segment", "file": path, "title": title, "artist": self.cfg["station"]["name"],
+                   "text": plain(paragraphs), "id": secrets.token_hex(4), "inserted": True}
+            self._hand_over(prev, seg, nxt)
             start = max(prev["end"], t) if prev is not None else t
             gap = float(self.cfg["transitions"]["gap_seconds"])
-            seg = {"kind": "segment", "file": path, "title": title, "artist": self.cfg["station"]["name"],
-                   "text": plain(paragraphs), "id": secrets.token_hex(4), "inserted": True,
-                   "start": start, "end": start + dur}
+            seg.update(start=start, end=start + dur)
             s0 = seg["end"] + gap
             item = {"kind": "song", "start": s0, "end": s0 + float(song["duration"]),
                     "fade_out": 0.0, "song": song, "title": song["title"], "artist": song["artist"],
@@ -881,7 +893,7 @@ class Planner:
         flash = {"kind": "segment", "file": path, "title": title, "artist": self.cfg["station"]["name"],
                  "text": "\n".join(paragraphs), "id": secrets.token_hex(4)}
         if cur is not None and cur.get("talk_over"):
-            self._untalk(cur)
+            cur = self._past_talk_over(cur)  # its tail is already over the next song: break into that song
         if cur is None or cur["kind"] == "segment" or cur["end"] - t_cut < 10:
             # between items, during speech, or a song about to end: go right after it
             t_ins = cur["end"] if cur else t_cut
@@ -896,6 +908,8 @@ class Planner:
             idx = self.items.index(cur)
             rest = dict(cur, id=secrets.token_hex(4))
             rest.pop("overlay", None)
+            cur.pop("talk_over", None)  # the crossfade into the next song now belongs to the rest
+            cur.pop("talk_over_to", None)
             cur["end"] = t_cut
             cur["fade_out"] = fade
             flash.update(start=t_cut, end=t_cut + dur)
@@ -916,9 +930,7 @@ class Planner:
         path, dur = await self.render({"voice": voice}, paragraphs, {"sting": sting, "bed": ""})
         async with self._lock:
             t = time.time() + 5.0  # the streamer works ~2.5 s ahead of the clock
-            cur = self.item_at(t)
-            if cur is not None and cur.get("talk_over"):
-                self._untalk(cur)  # its end was overlapping the next item: give it back its full length
+            cur = self._past_talk_over(self.item_at(t))
             seg = {"kind": "segment", "file": path, "title": title, "artist": self.cfg["station"]["name"],
                    "text": plain(paragraphs), "id": secrets.token_hex(4), "inserted": True}
             if cur is not None:
@@ -928,8 +940,7 @@ class Planner:
                     idx += 1  # after the messages already waiting, so they air in the order they came in
                 cur = self.items[idx - 1]
                 nxt = self.items[idx] if idx < len(self.items) else None
-                if nxt is not None and nxt.get("overlay"):
-                    nxt.pop("overlay")  # it no longer follows straight on from the item before
+                self._hand_over(cur, seg, nxt)
                 start = cur["end"]
             else:
                 idx = next((i for i, it in enumerate(self.items) if it["start"] >= t), len(self.items))
@@ -940,6 +951,31 @@ class Planner:
             self.save()
         log.info("'%s' on air at %s (%.0fs)", title, self._local(seg["start"]).strftime("%H:%M:%S"), dur)
         return seg
+
+    def _past_talk_over(self, cur: dict | None) -> dict | None:
+        """Where something can go in after `cur`: a segment on air whose tail already plays over the
+        start of the next song can't be changed any more (its decoder is running), so after that song."""
+        seen = 0
+        while cur is not None and cur["kind"] == "segment" and cur.get("talk_over") and seen < 5:
+            nxt = next((x for x in self.items if x.get("id") == cur.get("talk_over_to")), None)
+            if nxt is None:
+                break
+            cur, seen = nxt, seen + 1
+        return cur
+
+    def _hand_over(self, prev: dict | None, new: dict, nxt: dict | None) -> None:
+        """`new` goes in between prev and nxt. A song that was crossfading into nxt crossfades into
+        `new` instead (its tail keeps playing under the jingle), so nothing on air has to change."""
+        if prev is not None and prev.get("talk_over"):
+            ov = nxt.get("overlay") if nxt is not None and nxt.get("id") == prev.get("talk_over_to") else None
+            if prev["kind"] == "song" and ov and ov.get("song"):
+                new["overlay"] = nxt.pop("overlay")
+                prev["talk_over_to"] = new["id"]
+                return
+            if prev["start"] > time.time() + 8:  # not on air yet: it gets its full length back
+                self._untalk(prev)
+        if nxt is not None and nxt.get("overlay"):
+            nxt.pop("overlay")  # it no longer follows straight on from the item before
 
     def _normalize(self, from_index: int = 0) -> None:
         """Push items later so none overlaps the one before it (list order = play order)."""

@@ -368,7 +368,7 @@ class Features:
                 if t.lower() not in seen:
                     seen.add(t.lower())
                     entries.append(t)
-            random.Random(f"entries-{d}").shuffle(entries)
+            random.Random(f"entries-{turn}").shuffle(entries)
             prev = sp.get("evolves_from_species") or {}
             nxt: list[str] = []
 
