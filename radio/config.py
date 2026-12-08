@@ -63,6 +63,8 @@ DEFAULTS: dict = {
     "jingles": {"sting": "auto:news", "bed": "", "bed_volume": 0.12, "station_id_text": ""},
     "segments": [],
     "calendar": {},
+    "discord": {"enabled": True, "channel_id": 1579816985032663100, "allowed_users": [], "max_chars": 800,
+                "voice": "", "italian_voice": "if_sara", "sting": "auto:discord"},
     "countdown": {"enabled": True, "minutes_before": 90, "when_idle": "skip",
                   "sting": "auto:countdown", "alarm_sting": "auto:alarm", "voice": ""},
     "feeds": {},

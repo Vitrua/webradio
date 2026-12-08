@@ -24,6 +24,7 @@ from .personal import Personal
 from .playout import Planner
 from .sources import Sources, feed_url
 from .sports import Sports
+from .discordbot import DiscordInbox
 from .streamer import Broadcaster
 from .tts import TTS
 from .web import build_app
@@ -65,6 +66,7 @@ async def run() -> None:
     async def prepare_jingles():
         wanted = {cfg["jingles"].get("sting"), (cfg.data.get("sports") or {}).get("sting", "auto:sports")}
         wanted |= {r.get("sting") for r in cfg["segments"]} | {r.get("file") for r in cfg["segments"]}
+        wanted.add((cfg.data.get("discord") or {}).get("sting", "auto:discord"))
         cd = cfg.data.get("countdown") or {}
         wanted |= {cd.get("sting", "auto:countdown"), cd.get("alarm_sting", "auto:alarm")}
         for j in sorted(w for w in wanted if w and str(w).startswith("auto:")):
@@ -81,6 +83,7 @@ async def run() -> None:
         log.error("Navidrome not reachable yet: %s", e)
 
     asyncio.create_task(sports.run())
+    asyncio.create_task(DiscordInbox(cfg, planner).run())
     while True:
         try:
             if cfg.reload_if_changed():

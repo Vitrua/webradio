@@ -177,7 +177,7 @@ class SegmentWriter:
 
     @staticmethod
     def _clean(p: str) -> str:
-        if speech.parse_clip(p):  # a song sample, not words
+        if speech.parse_clip(p) or speech.parse_audio(p):  # a song sample or a recording, not words
             return p
         voice, text = speech.split_voice(p)
         if voice is None:

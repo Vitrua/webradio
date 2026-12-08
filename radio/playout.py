@@ -671,6 +671,36 @@ class Planner:
         log.info("flash on air at %s (%.0fs): %s", self._local(flash["start"]).strftime("%H:%M:%S"), dur,
                  " ".join(paragraphs)[:120])
 
+    async def insert_next(self, paragraphs: list[str], title: str, voice: str | None = None, sting: str = "") -> dict:
+        """Put a segment right after the song or segment on air (a listener message): nothing is cut,
+        everything after it moves a little later."""
+        path, dur = await self.render({"voice": voice}, paragraphs, {"sting": sting, "bed": ""})
+        async with self._lock:
+            t = time.time() + 5.0  # the streamer works ~2.5 s ahead of the clock
+            cur = self.item_at(t)
+            if cur is not None and cur.get("talk_over"):
+                self._untalk(cur)  # its end was overlapping the next item: give it back its full length
+            seg = {"kind": "segment", "file": path, "title": title, "artist": self.cfg["station"]["name"],
+                   "text": plain(paragraphs), "id": secrets.token_hex(4)}
+            if cur is not None:
+                idx = self.items.index(cur) + 1
+                while idx < len(self.items) and self.items[idx].get("title", "").startswith(title[:2]):
+                    idx += 1  # after the messages already waiting, so they air in the order they came in
+                cur = self.items[idx - 1]
+                nxt = self.items[idx] if idx < len(self.items) else None
+                if nxt is not None and nxt.get("overlay"):
+                    nxt.pop("overlay")  # it no longer follows straight on from the item before
+                start = cur["end"]
+            else:
+                idx = next((i for i, it in enumerate(self.items) if it["start"] >= t), len(self.items))
+                start = t
+            seg.update(start=start, end=start + dur)
+            self.items.insert(idx, seg)
+            self._normalize(from_index=idx)
+            self.save()
+        log.info("'%s' on air at %s (%.0fs)", title, self._local(seg["start"]).strftime("%H:%M:%S"), dur)
+        return seg
+
     def _normalize(self, from_index: int = 0) -> None:
         """Push items later so none overlaps the one before it (list order = play order)."""
         items = self.items

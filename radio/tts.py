@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from .speech import parse_clip, split_voice, voice_lang
+from .speech import parse_audio, parse_clip, split_voice, voice_lang
 
 log = logging.getLogger("radio.tts")
 
@@ -29,6 +29,8 @@ RATE = 44100
 CACHE_MIN_CHARS = 250       # long paragraphs (stories) are kept, so a repeat airing doesn't re-speak them
 CACHE_DAYS = 3
 CLIP_RMS = 0.07             # level of a song sample inside a segment, about the voice's level
+VOICE_RMS = 0.08            # level of a listener's voice message
+MAX_RECORDING = 120.0       # seconds of a recording played at most
 
 
 def ensure_models(model: str, voices: str) -> None:
@@ -104,6 +106,9 @@ class TTS:
         """A few seconds of a song as mono samples at the voice's rate, faded in and out and brought
         to about the voice's level. Silence if the song can't be read."""
         src = self.clip_source(song_id) if self.clip_source else None
+        return self._decode(src, start, seconds, sr, CLIP_RMS)
+
+    def _decode(self, src: str | None, start: float, seconds: float, sr: int, level: float) -> np.ndarray:
         if not src:
             return np.zeros(int(sr * 0.5), dtype=np.float32)
         try:
@@ -117,7 +122,7 @@ class TTS:
         if len(x) < sr:
             return np.zeros(int(sr * 0.5), dtype=np.float32)
         rms = float(np.sqrt(np.mean(x ** 2))) or 1.0
-        x *= CLIP_RMS / rms
+        x *= level / rms
         fade = int(sr * 0.4)
         x[:fade] *= np.linspace(0, 1, fade)
         x[-fade:] *= np.linspace(1, 0, fade)
@@ -175,8 +180,11 @@ class TTS:
             styles: dict[str, object] = {}
             for p in paragraphs:
                 clip = parse_clip(p)
+                rec = parse_audio(p)
                 if clip:  # a few seconds of a song, between the words
                     samples = self._clip(*clip, sr)
+                elif rec:  # a whole recording, e.g. a listener's voice message
+                    samples = self._decode(rec, 0.0, MAX_RECORDING, sr, VOICE_RMS)
                 else:
                     samples, sr = self._speak(k, p, vcfg, styles)
                 chunks.append(samples)

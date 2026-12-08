@@ -11,6 +11,7 @@ services:
       - TZ=Europe/Zurich
       - NAVIDROME_PASSWORD=${RADIO_NAVIDROME_PASSWORD}
       - RADIO_STREAM_KEY=${RADIO_STREAM_KEY}         # so the cover-art links in the stream carry the key
+      - DISCORD_BOT_TOKEN=${RADIO_DISCORD_TOKEN:-}  # listener messages from Discord (optional)
     volumes:
       - /home/giacomo/webradio/config:/config        # radio.yaml + jingles
       - /home/giacomo/webradio/data:/data            # playout state + rendered segments

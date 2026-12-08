@@ -13,6 +13,7 @@
   auto:countdown   ~1.8 s  a clock ticking faster, then a bell (before each countdown reminder)
   auto:horror      ~4.6 s  drone, a wobbly music box, a heartbeat and a dissonant hit
   auto:songcorner  ~3.8 s  vinyl crackle, a needle drop, a warm jazzy chord and a walking bass
+  auto:discord     ~2.4 s  a bouncy plucked "message in" figure, before listener messages
 
 Anywhere a jingle file is accepted in radio.yaml, "auto:<name>" uses these; a path uses your own file.
 They are generated once into /data/jingles (the station ID again if the name or voice changes).
@@ -35,7 +36,7 @@ import soundfile as sf
 log = logging.getLogger("radio.jingles")
 SR = 44100
 NAMES = ("news", "upnext", "sports", "station_id", "pokemon", "anime", "popculture", "holo", "kugo",
-         "alarm", "countdown", "horror", "songcorner")
+         "alarm", "countdown", "horror", "songcorner", "discord")
 VERSIONS = {"news": 2, "upnext": 3}  # bump when a design changes, so the new one is composed
 
 
@@ -644,10 +645,27 @@ def _songcorner():
     return m.buf, 0
 
 
+def _discord():
+    """~2.4 s: a bouncy 'message in' figure, plucked synth over a bass hop and a snap."""
+    m = Mix(2.6)
+    s16 = 0.11
+    for step, n in [(0, 67), (1, 71), (2, 74), (4, 79), (6, 78), (7, 79)]:
+        m.add(square(hz(n), 0.18, 0.25, 0.09), step * s16, 0.45, pan=0.15 if step % 2 else -0.15)
+    for step, n in [(0, 43), (4, 47), (8, 43)]:
+        m.add(bass(hz(n), 0.3), step * s16, 0.7)
+    m.add(kick(0.3), 0, 0.6)
+    m.add(clap(seed=9), 4 * s16, 0.45)
+    land = 8 * s16
+    m.add(kick(0.4), land, 0.7)
+    for k, n in enumerate([67, 71, 74, 79]):
+        m.add(epiano(hz(n), 1.3), land + 0.015 * k, 0.28, pan=-0.2 + 0.13 * k)
+    return m.buf, 0
+
+
 COMPOSE = {"news": _news, "upnext": _upnext, "sports": _sports, "station_id": _station_id,
            "pokemon": _pokemon, "anime": _anime, "popculture": _popculture, "holo": _holo, "kugo": _kugo,
            "alarm": _alarm, "countdown": _countdown, "horror": _horror,
-           "songcorner": _songcorner}
+           "songcorner": _songcorner, "discord": _discord}
 
 
 def _master(buf: np.ndarray, out: str, target: float = -16.0) -> None:

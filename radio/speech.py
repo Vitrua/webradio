@@ -173,9 +173,23 @@ def parse_clip(paragraph: str) -> tuple[str, float, float] | None:
     return (m.group(1), float(m.group(2)), float(m.group(3) or 5)) if m else None
 
 
+# A paragraph that is a whole recording (a listener's voice message).
+_AUDIO = re.compile(r"^\[\[audio:([^\]]+)\]\]$")
+
+
+def audio_marker(path: str) -> str:
+    return f"[[audio:{path}]]"
+
+
+def parse_audio(paragraph: str) -> str | None:
+    m = _AUDIO.match(paragraph.strip())
+    return m.group(1) if m else None
+
+
 def plain(paragraphs: list[str]) -> str:
     """Script text for the web page and logs."""
-    return "\n".join("♪ (a few seconds of the song)" if parse_clip(p) else split_voice(p)[1] for p in paragraphs)
+    return "\n".join("♪ (a few seconds of the song)" if parse_clip(p) else "🎤 (voice message)" if parse_audio(p)
+                      else split_voice(p)[1] for p in paragraphs)
 
 
 class Phrases:

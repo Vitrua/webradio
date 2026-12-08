@@ -372,6 +372,19 @@ calendar:
 
 # ─── Kugo ───────────────────────────────────────────────────────────────────────
 # Read from the same API and city facts that vitrua.top uses (facts: the site's script, else Wikipedia).
+# ─── Messages from Discord ────────────────────────────────────────────────────
+# Write or record a voice message in one channel of your Discord server: the radio reads it (or plays
+# it) like a listener message, right after the song or segment on air. The bot's token goes in
+# RADIO_DISCORD_TOKEN in ~/traefik/.env; see the README for the setup.
+discord:
+  enabled: false               # true once the bot is set up
+  channel_id: 0                # right-click the channel in Discord > Copy Channel ID
+  allowed_users: []            # optional: only these Discord user IDs; empty = anyone who can write there
+  max_chars: 800               # longer messages are cut
+  voice: ""                    # the voice for the introduction ("" = the station voice)
+  italian_voice: "if_sara"     # messages written in Italian are read with this voice
+  sting: "auto:discord"        # a short jingle before each message ("" for none)
+
 # ─── Countdown to appointments ───────────────────────────────────────────────
 # Write "radio countdown" in a calendar event's title or description. From 90 minutes before it, the
 # radio says after every song how long is left (friendly at first, then more and more pushy), and at

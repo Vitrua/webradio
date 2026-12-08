@@ -118,6 +118,28 @@ Calendar events and birthdays need no new Google setup. The radio reads the `cal
 2. Make sure the script runs regularly, for example every hour with cron. The radio re-reads the file every 5 minutes.
 3. Check with `docker compose exec radio python -m radio check`. It lists today's events and today's and tomorrow's birthdays.
 
+## Messages from Discord
+
+Write a message, or record a voice message, in one channel of your Discord server: the radio reads it
+(or plays it) like a listener message, with a short jingle and an introduction, right after the song or
+segment that is playing. Italian messages are read with the Italian voice. The bot reacts 📻 when it has
+your message and ✅ when it goes on air. Several messages air in the order they were sent.
+
+1. Go to <https://discord.com/developers/applications>, click **New Application**, name it (e.g. "Vitrua
+   Radio") and open **Bot**.
+2. On the Bot page, click **Reset Token**, copy the token, and add it to `~/traefik/.env` on the server:
+   `RADIO_DISCORD_TOKEN=...`. Keep it secret, like a password.
+3. On the same page, under **Privileged Gateway Intents**, turn on **Message Content Intent** and save.
+4. Open **OAuth2 → URL Generator**: tick the scope **bot**, then the permissions **View Channels**,
+   **Read Message History** and **Add Reactions**. Open the generated link and add the bot to your server.
+5. In Discord, create the channel (e.g. `#radio`) and make sure the bot can see it.
+6. Turn on **Developer Mode** (User Settings → Advanced), right-click the channel → **Copy Channel ID**.
+7. In `config/radio.yaml`, under `discord:`, set `enabled: true` and `channel_id:` to that number.
+   Optionally put your own user ID (right-click your name → Copy User ID) in `allowed_users`, so only you
+   can go on air.
+8. Rebuild and restart: `docker compose up -d --build radio`. The log says
+   `discord: connected as ..., listening to #radio`.
+
 ## Importing your iTunes playlists into Navidrome
 
 `tools/itunes_to_navidrome.py` reads an iTunes export, finds each song in your Navidrome library by title, artist, album and length, and creates the same playlists there. File paths don't need to match, so it works even though iTunes is on Windows and Navidrome is on the server. It only needs Python.
@@ -184,6 +206,7 @@ Live football flashes are only produced while someone is listening. Back-announc
 | `radio/sports.py` | live football: finds your teams' matches, turns score changes into flashes |
 | `radio/formats.py` | the daily features: Pokémon, anime/manga, pop culture corner, holo corner |
 | `radio/kugo.py` | Kugo's journey: reads the Kugo API and the city facts from vitrua.top, builds the updates |
+| `radio/discordbot.py` | listener messages and voice messages from a Discord channel |
 | `radio/personal.py` | calendar (.ics) events, birthdays and "radio countdown" appointments |
 | `radio/levels.py` | measures each song's loudness and silent ends, for even levels and tight crossfades |
 | `radio/jingles.py` | composes and synthesizes the jingles (no samples) |
