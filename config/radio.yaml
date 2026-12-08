@@ -10,7 +10,7 @@ station:
   timezone: "Europe/Zurich"
   bitrate: 192                 # MP3 kbps
   clock: "24h"                 # how times are spoken: 24h ("nineteen thirty") or 12h ("seven thirty p.m.")
-  lookahead_minutes: 8         # how far ahead the playout is planned (segments are rendered this early)
+  lookahead_minutes: 12        # how far ahead the playout is planned (segments are rendered this early)
   idle_shutdown_seconds: 20    # stop encoding this long after the last listener leaves
 
 navidrome:
@@ -131,6 +131,22 @@ jingles:
 # Times: a list like ["07:00", "12:30"], or a range: { from: "05:00", to: "09:30", every: 45 }.
 segments:
   # ── mornings, every day ──
+  # The day at a glance (weekdays; weekends drop local/world news and lunch, and add the weekend extra at
+  # 10:00 and the weekend news at 13:00). Segments are at least 15 minutes apart, 30 after a horror story.
+  # The Pokémon, anime, pop culture and holo corners stay in the daytime; the night has the horror story,
+  # the song corner, the night weather and Kugo.
+  #   00  Kugo 00:05 · song corner 00:20 · Kugo 00:45         12  world news 12:00 · song corner 12:20 · lunch 12:45
+  #   01  horror 01:00 · night weather 01:30                  13  anime 13:20 · country overview 13:50
+  #   02  Kugo 02:00 · song corner 02:20 · horror 02:40       14  Kugo 14:05 · song corner 14:20 · pop 14:45
+  #   03  Kugo 03:10 · night weather 03:30                    15  local news 15:30 · Italian sport 15:45
+  #   04  Kugo 04:00 · song corner 04:20                      16  Kugo 16:00 · song corner 16:20 · Pokémon 16:35 · holo 16:55
+  #   05  news 05:00 · news 05:45                             17  anime 17:15 · country overview 17:30 · Kugo 17:45
+  #   06  song corner 06:15 · news + your day 06:30 · Kugo    18  world news 18:00 · song corner 18:20
+  #   07  news 07:15 · Pokémon 07:40                          19  pop 19:20 · Kugo 19:35 · holo 19:50
+  #   08  news + your day 08:00 · song corner 08:20 · news    20  Pokémon 20:05 · song corner 20:20 · Italian sport 20:40 · anime 20:55
+  #   09  Kugo 09:00 · holo 09:15 · news 09:30 · anime 09:45  21  country overview 21:10 · evening outlook 21:25 · horror 21:50
+  #   10  song corner 10:20 · pop 10:40                       22  song corner 22:20 · pop 22:40
+  #   11  local news 11:00 · Kugo 11:15 · Pokémon 11:30 · holo 11:45   23  Kugo 23:00 · horror 23:20 · night weather 23:50
   - name: Morning news              # 05:00, 05:45, 06:30, 07:15, 08:00, 08:45, 09:30
     announce_as: "the morning news"
     days: all
@@ -163,20 +179,20 @@ segments:
   - name: Lunch weather and sport
     announce_as: "the weather and sports update"
     days: weekday
-    at: ["12:30"]
+    at: ["12:45"]
     items: [weather, matches, { news: italian_sport, count: 3 }, sunset]
 
   # ── every day ──
   - name: Country overview          # "sometimes": each time has a 50% chance to air
     days: all
-    at: ["10:30", "14:30", "20:30"]
+    at: ["13:50", "17:30", "21:10"]
     chance: 0.5
     items: [{ news: italy, count: 3 }, { news: switzerland, count: 3 }, { news: vietnam, count: 3 }, sunset]
 
   - name: Italian sport
     announce_as: "the Italian sports news"
     days: all
-    at: ["16:00", "22:00"]
+    at: ["15:45", "20:40"]
     voice: "am_michael"
     items: [{ news: italian_sport, count: 4 }, matches, sunset]
 
@@ -184,7 +200,7 @@ segments:
   - name: Pokemon of the day
     announce_as: "Pokémon of the day"
     days: all
-    at: ["09:50", "13:40", "19:20"]
+    at: ["07:40", "11:30", "16:35", "20:05"]
     timing: after_song
     voice: "am_puck"
     sting: "auto:pokemon"
@@ -193,7 +209,7 @@ segments:
   - name: Anime of the day          # anime one day, manga the next
     announce_as: "anime of the day"
     days: all
-    at: ["10:15", "15:00", "20:50"]
+    at: ["09:45", "13:20", "17:15", "20:55"]
     timing: after_song
     voice: "af_bella"
     sting: "auto:anime"
@@ -202,7 +218,7 @@ segments:
   - name: Pop culture corner        # game, film, cartoon, comic, band, J-pop, K-pop: one category per day
     announce_as: "the pop culture corner"
     days: all
-    at: ["11:20", "16:40", "21:10"]
+    at: ["10:40", "14:45", "19:20", "22:40"]
     timing: after_song
     voice: "am_michael"
     sting: "auto:popculture"
@@ -211,7 +227,7 @@ segments:
   - name: Holo corner               # a hololive member of the day, birthdays, latest happenings, a headline
     announce_as: "the holo corner"
     days: all
-    at: ["12:15", "17:30", "22:40"]
+    at: ["09:15", "11:45", "16:55", "19:50"]
     timing: after_song
     voice: "af_sky"
     sting: "auto:holo"
@@ -220,13 +236,13 @@ segments:
   - name: Evening outlook
     announce_as: "the evening weather"
     days: all
-    at: ["21:30"]
+    at: ["21:25"]
     items: [greeting, weather, sun, { birthdays: null, today: false, days_ahead: 1 }]   # tomorrow's birthdays
 
   - name: Night weather             # the weather right now and for the day ahead, and the time to sunrise
     announce_as: "the night weather"
     days: all
-    at: ["23:30", "01:30", "03:30"]
+    at: ["23:50", "01:30", "03:30"]
     items: [time, weather, sunset]  # at night, "sunset" says how long until sunrise
 
   # ── weekend ──
@@ -243,10 +259,10 @@ segments:
     items: [time, { news: world, count: 5 }, { news: lugano, count: 2 }, { news: italian_sport, count: 3 }, { news: anime, count: 2 }, { news: games, count: 2 },
             { news: pokemon, count: 1, chance: 0.66 }, { news: hololive, count: 1, chance: 0.66 }, sunset]
 
-  - name: Song corner               # every two hours, day and night: one song's story, then the song
+  - name: Song corner               # about every two hours, day and night
     announce_as: "the song corner"
     days: all
-    at: { from: "00:25", to: "23:59", every: 120 }  # 00:25, 02:25 ... 22:25
+    at: ["00:20", "02:20", "04:20", "06:15", "08:20", "10:20", "12:20", "14:20", "16:20", "18:20", "20:20", "22:20"]
     timing: after_song
     talk_over: 6                    # the song fades in under "and now, let's listen to it"
     sting: "auto:songcorner"
@@ -255,7 +271,7 @@ segments:
   - name: Horror corner             # a creepypasta / nosleep-style story, the same one all night
     announce_as: "the horror corner"
     days: all
-    at: ["21:45", "23:50", "02:20"]  # 02:20 replays the evening's story; a new one each night
+    at: ["21:50", "23:20", "01:00", "02:40"]  # one story for the whole night; a new one each evening
     timing: after_song
     voice: "bm_george"              # a deep British voice; try am_fenrir, bm_lewis...
     speed: 0.93                     # a little slower, for atmosphere
@@ -263,11 +279,11 @@ segments:
     items: [horror]
 
   # ── Kugo, the travelling duck ──
-  - name: Kugo update               # every two hours by day (08:00 to 22:00), every hour at night
+  - name: Kugo update               # about every two hours by day, about every hour at night
     announce_as: "the Kugo update"
     timing: after_song              # never cuts a song: waits for it to end
     days: all
-    at: [{ from: "08:00", to: "22:00", every: 120 }, "23:00", { from: "00:00", to: "07:00", every: 60 }]
+    at: ["00:05", "00:45", "02:00", "03:10", "04:00", "06:50", "09:00", "11:15", "14:05", "16:00", "17:45", "19:35", "23:00"]
     voice: "bf_lily"
     sting: "auto:kugo"
     items: [kugo]

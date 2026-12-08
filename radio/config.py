@@ -19,7 +19,7 @@ DEFAULTS: dict = {
         "name": "Vitrua Radio",
         "timezone": "Europe/Zurich",
         "bitrate": 192,
-        "lookahead_minutes": 8,
+        "lookahead_minutes": 12,
         "idle_shutdown_seconds": 20,
         "clock": "24h",
     },

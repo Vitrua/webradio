@@ -80,7 +80,22 @@ class Sources:
         return {**d, "city": say}
 
     # ---- news ----------------------------------------------------------
+    async def warm(self, urls: list[str]) -> None:
+        """Fetch feeds ahead of time, so a news segment due soon finds them ready."""
+        await asyncio.gather(*(self._feed(u) for u in set(urls)))
+
     async def _feed(self, url: str) -> list[dict]:
+        cache = self.__dict__.setdefault("_feed_cache", {})
+        hit = cache.get(url)
+        if hit and time.time() - hit[0] < FEED_TTL:
+            return hit[1]
+        items = await self._fetch_feed(url)
+        if items or not hit:
+            cache[url] = (time.time(), items)
+            return items
+        return hit[1]  # the feed failed just now: use what we had a little while ago
+
+    async def _fetch_feed(self, url: str) -> list[dict]:
         try:
             async with self._s().get(url) as r:
                 r.raise_for_status()
@@ -151,6 +166,9 @@ SPORT = re.compile(r"\b(hc|fc|ac|afc|sc|ehc|zsc|hockey|football|soccer|basketbal
 
 def is_sport(title: str) -> bool:
     return len(SPORT.findall(title)) >= 1
+
+
+FEED_TTL = 600  # seconds a fetched feed is reused
 
 
 def feed_url(f) -> str:

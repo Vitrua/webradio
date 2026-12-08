@@ -42,6 +42,7 @@ class Planner:
                 self.nav.stream_url(sid) if self.nav else None)
         self.countdowns: list[dict] = []  # calendar events marked "radio countdown", refreshed while planning
         self._warming: asyncio.Task | None = None
+        self._news_warming: asyncio.Task | None = None
         self._listening = True
         self._songs: dict[str, dict] = {}
         self._lock = asyncio.Lock()
@@ -101,6 +102,8 @@ class Planner:
             await self._refresh_countdowns(now)
             if self._warming is None or self._warming.done():
                 self._warming = asyncio.create_task(self._warm_ahead(now))
+            if self._news_warming is None or self._news_warming.done():
+                self._news_warming = asyncio.create_task(self._warm_news(now))
             try:
                 while cursor < horizon:
                     cursor = await self._plan_next(cursor, listening)
@@ -114,6 +117,25 @@ class Planner:
                 self.last_error = str(e)
                 log.error("planning stopped: %s (will retry)", e)
             self.save()
+
+    def close_gap(self, item: dict, at: float) -> bool:
+        """An item stopped early (its audio broke): end it now and pull what follows earlier, up to the
+        next item that must stay on its exact time (on-time news, an alarm). Returns False if nothing moved."""
+        try:
+            i = next(k for k, it in enumerate(self.items) if it is item or it.get("id") == item.get("id"))
+        except StopIteration:
+            return False
+        delta = item["end"] - at
+        if delta < 1:
+            return False
+        item["end"] = at
+        for it in self.items[i + 1:]:
+            if it.get("underlay") or it.get("duck_out") or it.get("title", "").startswith("⏰"):
+                break  # on-time items keep their time; the little gap before them stays
+            it["start"] -= delta
+            it["end"] -= delta
+        self.save()
+        return True
 
     def planned_idle(self) -> bool:
         """Is something coming up that was planned while nobody listened (so without announcements)?"""
@@ -467,6 +489,26 @@ class Planner:
                     log.warning("speaking the horror story ahead: %s", e)
                 break
 
+    async def _warm_news(self, now: float) -> None:
+        """Fetch the feeds of the news due in the next half hour, so writing it doesn't wait on the network."""
+        if not self.sources:
+            return
+        from .sources import feed_url
+        urls = []
+        for rule in self.cfg["segments"]:
+            cats = [i.get("feed") for i in rule["_items"] if i["type"] == "news"]
+            if not cats or not self._slots_between(now, now + NEWS_AHEAD, rule_only=rule):
+                continue
+            for cat in cats:
+                meta = self.cfg["feeds"].get(cat) or {}
+                urls += [feed_url(f) for f in meta.get("feeds", [])]
+                urls += [feed_url(f) for f in (meta.get("fallback") or {}).get("feeds", [])]
+        if urls:
+            try:
+                await self.sources.warm(urls)
+            except Exception as e:
+                log.info("fetching news ahead: %s", e)
+
     async def _story_ready(self, rule: dict, when: float) -> bool:
         """Is tonight's story already spoken into the cache? (Speaking it on the spot would hold up the
         planning for minutes.)"""
@@ -792,6 +834,7 @@ class Planner:
 
 HOLD_BEFORE_DUCK = 90  # seconds: no "coming up" talk this close to an on-time segment
 WARM_AHEAD_HOURS = 3   # speak long stories this long before they air
+NEWS_AHEAD = 30 * 60   # fetch the feeds of news due this soon
 FEATURED_CANDIDATES = 15  # the song corner looks this far ahead in the shuffle for a song with a story
 
 

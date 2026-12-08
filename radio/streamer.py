@@ -247,7 +247,14 @@ class Broadcaster:
             _, err = await dec.communicate()
             if err and err.strip():
                 log.warning("decoder: %s", redact(err.decode(errors="replace").strip())[:300])
-        # a broken source must not shift the clock: fill the rest of its slot with silence
+        if done < target() - RATE:
+            # the source broke (missing file, network trouble...): don't sit in silence for the rest of
+            # its slot, move the programme up and go straight on to what comes next
+            missing = (target() - done) / RATE
+            if self.planner.close_gap(item, t0 + done / RATE):
+                log.warning("'%s' stopped %.0f s early: moving on to the next item", item.get("title"), missing)
+                return
+        # otherwise keep the clock: fill the rest of its slot with silence
         while done < target():
             n = min(CHUNK // FRAME, target() - done)
             await write(b"\0" * (n * FRAME))

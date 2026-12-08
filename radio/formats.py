@@ -90,13 +90,14 @@ def pick_of_day(items: list, d: date, salt: str):
 
 
 def airing(rule: dict, when: datetime) -> int:
-    """0, 1 or 2: which of the day's three airings this is (by the segment's own list of times)."""
+    """0 for the day's first airing, 2 for its last (which says goodbye until tomorrow), 1 in between,
+    however many airings the segment has."""
     minute = when.hour * 60 + when.minute
-    times = [m for m in rule.get("_at") or []]
-    if minute in times:
-        return times.index(minute) % 3
-    later = [i for i, m in enumerate(times) if m <= minute]
-    return (later[-1] if later else 0) % 3
+    times = sorted(rule.get("_at") or [])
+    if not times:
+        return 0
+    i = max([k for k, m in enumerate(times) if m <= minute] or [0])
+    return 2 if i == len(times) - 1 else 0 if i == 0 else 1
 
 
 ABBREV = re.compile(r"\b(No|Nos|St|Mr|Mrs|Ms|Dr|Prof|Jr|Sr|vs|Vol|Ch|Ep|Feat|ft|Inc|Ltd|Co|Mt|U\.S|U\.K|e\.g|i\.e|approx|ca)\.$", re.I)
