@@ -76,6 +76,20 @@ def language_of(playlist: str, overrides: dict) -> str | None:
     return None
 
 
+def languages_of(playlist: str) -> list[str]:
+    """Every language a playlist name mentions: 'Spagnolo_Portoghese' -> ['es', 'pt']."""
+    low = playlist.lower()
+    return [code for code, words in NAMES.items()
+            if any(re.search(r"(^|[^a-zà-ÿ])" + re.escape(w) + r"($|[^a-zà-ÿ])", low) for w in words)]
+
+
+# language names for the song quiz ("it's sung in Japanese")
+SPOKEN = {"it": "Italian", "ja": "Japanese", "es": "Spanish", "fr": "French", "pt": "Portuguese", "de": "German",
+          "zh": "Chinese", "vi": "Vietnamese", "ko": "Korean", "ru": "Russian", "nl": "Dutch", "sv": "Swedish",
+          "pl": "Polish", "tr": "Turkish", "el": "Greek", "hi": "Hindi", "en": "English", "id": "Indonesian",
+          "ro": "Romanian", "ca": "Catalan", "fi": "Finnish"}
+
+
 _kakasi = None
 
 
@@ -133,6 +147,7 @@ class Pronunciation:
         self.songs: dict[str, str] = {}
         self.artists: dict[str, str] = {}
         self.playlists: dict[str, str] = {}
+        self.shared: dict[str, list[str]] = {}  # 'es' -> ['es', 'pt'] when its playlist holds both
         self._at = 0.0
 
     @property
@@ -183,6 +198,11 @@ class Pronunciation:
             except Exception as e:
                 log.info("pronunciation: reading playlist files: %s", e)
         self.songs, self.playlists = songs, found
+        self.shared = {}
+        for name, lang in found.items():
+            codes = languages_of(re.sub(r"\s*\(file\)$", "", name))
+            if lang in codes and len(codes) > 1:
+                self.shared[lang] = codes
         self.artists = {a: c.most_common(1)[0][0] for a, c in per_artist.items()
                         if c.most_common(1)[0][1] >= 0.6 * sum(c.values())}
         if found:
@@ -203,6 +223,13 @@ class Pronunciation:
 
     def artist_lang(self, artist: str) -> str | None:
         return self.artists.get(artist.strip().lower())
+
+    def spoken(self, song: dict) -> str:
+        """The language it's sung in, in words ('Japanese', 'Spanish or Portuguese'), or ''."""
+        lang = self.song_lang(song)
+        if not lang:
+            return ""
+        return " or ".join(SPOKEN.get(c, "") for c in self.shared.get(lang, [lang]) if SPOKEN.get(c))
 
     def title(self, song: dict, text: str) -> str:
         return mark(text, self.song_lang(song))

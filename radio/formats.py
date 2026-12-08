@@ -196,6 +196,8 @@ class Features:
         self.cache_file = Path(data_dir) / "features-cache.json"
         self._mem: dict[str, tuple[float, object]] = {}
         self._session: aiohttp.ClientSession | None = None
+        self.nav = None   # the Navidrome client: the song quiz uses the library and the lyrics
+        self.pron = None
         try:
             self._disk = json.loads(self.cache_file.read_text())
         except Exception:
@@ -390,7 +392,6 @@ class Features:
         hide = [p["name"], p.get("japanese") or ""]
         size = {"height": _measure(p["height"], "metre"), "weight": _measure(p["weight"], "kilogram")}
         # ---- the clues
-        used: set[str] = set()
         c1 = P.pick("clue_pkm_type" if p["region"] else "clue_pkm_type_noregion", **a)
         middle = [("size", lambda: P.pick("clue_pkm_size", **size, **a))]
         if p["abilities"]:
@@ -400,8 +401,8 @@ class Features:
         masked = [m for m in (_mask(e.rstrip("."), hide, "this Pokémon") for e in entries[:3]) if m]
         if masked:
             middle.append(("entry", lambda: _clue(P, "clue_pkm_entry", "entry", masked[0], a)))
-        k2, f2 = random.choice(middle)
-        used.add(k2)
+        if len(masked) > 1:
+            middle.append(("entry2", lambda: _clue(P, "clue_pkm_entry", "entry", masked[1], a)))
         strong = []
         if p["genus"]:
             strong.append(("genus", lambda: P.pick("clue_pkm_genus", **a)))
@@ -409,15 +410,14 @@ class Features:
             strong.append(("prev", lambda: P.pick("clue_pkm_prev", prev=p["prev"], **a)))
         if p["next"]:
             strong.append(("next", lambda: P.pick("clue_pkm_next", next=_or(p["next"]), **a)))
-        if masked and "entry" not in used:
+        if masked:
             strong.append(("entry", lambda: _clue(P, "clue_pkm_entry", "entry", masked[0], a)))
-        clues = [c1, f2()]
-        if strong:
-            k3, f3 = random.choice(strong)
-            used.add(k3)
-            clues.append(f3())
-        if "entry" in used:  # don't read the same Pokédex entry twice
-            entries = [e for e in entries if _mask(e.rstrip("."), hide, "this Pokémon") != masked[0]] or entries
+        rest, used = _choose([middle, strong], [2, 1])
+        clues = [c1] + rest
+        told = [masked[0]] if "entry" in used else []
+        told += [masked[1]] if "entry2" in used else []
+        if told:  # don't read the same Pokédex entry twice
+            entries = [e for e in entries if _mask(e.rstrip("."), hide, "this Pokémon") not in told] or entries
         out = [P.pick("pokemon_title", **a)] + _quiz(P, "pokemon", clues, a)
         # ---- the story
         out.append(P.pick("pokemon_intro" if p["region"] else "pokemon_intro_short", **a))
@@ -504,7 +504,6 @@ class Features:
         hide = [x["title"]]
         it = "this manga" if kw == "manga" else "this show"
         facts = list(x["facts"])
-        used: set[str] = set()
         # ---- the clues
         c1 = P.pick("clue_anime_basic" if x["year"] and x["genres"] else "clue_anime_basic_short", **a)
         middle = []
@@ -517,26 +516,18 @@ class Features:
         if x["score"]:
             middle.append(("score", lambda: P.pick("clue_anime_score", score=_num(x["score"]), **a)))
         mfacts = [(f, m) for f, m in ((f, _mask(f.rstrip("."), hide, it)) for f in facts) if m]
-        if mfacts:
-            middle.append(("fact", lambda: _clue(P, "clue_fact", "fact", mfacts[0][1], a)))
+        for i, (f, m) in enumerate(mfacts[:2]):
+            middle.append((f"fact{i}", lambda m=m: _clue(P, "clue_fact", "fact", m, a)))
         strong = []
         syn = _mask(first_sentences(x["synopsis"] or "", 1, 260).rstrip("."), hide, it) if x["synopsis"] else None
         if syn:
             strong.append(("synopsis", lambda: _clue(P, "clue_anime_synopsis", "synopsis", syn, a)))
         if kw == "manga" and x["maker"]:
             strong.append(("maker", lambda: P.pick("clue_manga_author", author=x["maker"], **a)))
-        clues = [c1]
-        if middle:
-            k2, f2 = random.choice(middle)
-            used.add(k2)
-            clues.append(f2())
-        pool = [s_ for s_ in strong if s_[0] not in used] or [m for m in middle if m[0] not in used]
-        if pool:
-            k3, f3 = random.choice(pool)
-            used.add(k3)
-            clues.append(f3())
-        if "fact" in used:
-            facts = [f for f in facts if f != mfacts[0][0]]
+        rest, used = _choose([middle, strong], [2, 1])
+        clues = [c1] + rest
+        told = {mfacts[int(k[4:])][0] for k in used if k.startswith("fact")}
+        facts = [f for f in facts if f not in told]
         out = [P.pick(f"{kw}_title", **a)] + _quiz(P, "anime", clues, a)
         # ---- the story
         out.append(P.pick("anime_intro" if x["year"] else "anime_intro_short", **a))
@@ -598,13 +589,13 @@ class Features:
         facts = list(x["facts"])
         masked = [(f, m) for f, m in ((f, _mask(f.rstrip("."), hide, it)) for f in facts) if m]
         summary = _mask(first_sentences(x["summary"] or "", 1, 300).rstrip("."), hide, it) if x["summary"] else None
-        clues = [P.pick("clue_pop_category", **a)]
-        used = []
-        for f, m in masked[:2 if not summary else 1]:
-            clues.append(_clue(P, "clue_fact", "fact", m, a))
-            used.append(f)
-        if summary:
-            clues.append(_clue(P, "clue_pop_summary", "summary", summary, a))
+        middle = [(f"fact{i}", lambda m=m: _clue(P, "clue_fact", "fact", m, a)) for i, (f, m) in enumerate(masked[:4])]
+        strong = [("summary", lambda: _clue(P, "clue_pop_summary", "summary", summary, a))] if summary else []
+        rest, keys = _choose([middle, strong], [2, 1])
+        clues = [P.pick("clue_pop_category", **a)] + rest
+        used = [masked[int(k[4:])][0] for k in keys if k.startswith("fact")]
+        if "summary" not in keys:
+            summary = None
         out = [P.pick("pop_title", **a)] + _quiz(P, "pop", clues, a)
         out.append(P.pick("pop_intro", **a))
         rest = x["summary"] or ""
@@ -681,24 +672,17 @@ class Features:
         if pers:
             middle.append(("personality", lambda: _clue(P, "clue_holo_personality", "text", pers, a)))
         mtriv = [(t, mm) for t, mm in ((t, _mask(t.rstrip("."), hide, "she")) for t in trivia) if mm]
-        if mtriv:
-            middle.append(("trivia", lambda: _clue(P, "clue_fact", "fact", mtriv[0][1], a)))
+        for i, (t, mm) in enumerate(mtriv[:2]):
+            middle.append((f"trivia{i}", lambda mm=mm: _clue(P, "clue_holo_fact", "fact", mm, a)))
         prof = _mask(m["profile"].rstrip("."), hide, "she") if m["profile"] and readable(m["profile"], 300) else None
         if prof:
             strong.append(("profile", lambda: _clue(P, "clue_holo_profile", "profile", prof, a)))
         fans = re.sub(r"\s*\(.*?\)", "", m["fans"]) if m["fans"] else ""
         if fans and _mask(fans, hide, "") == fans:
             strong.append(("fans", lambda: P.pick("clue_holo_fans", fans=fans, **a)))
-        used: set[str] = set()
-        clues = []
-        for group in (weak or middle, middle, strong or middle):
-            options = [g for g in group if g[0] not in used]
-            if options:
-                k, f = random.choice(options)
-                used.add(k)
-                clues.append(f())
-        if "trivia" in used:
-            trivia = [t for t in trivia if t != mtriv[0][0]]
+        clues, used = _choose([weak, middle, strong], [1, 2, 1])
+        told = {mtriv[int(k[6:])][0] for k in used if k.startswith("trivia")}
+        trivia = [t for t in trivia if t not in told]
         out = [P.pick("holo_title", **a)]
         if born_today:
             out.append(P.pick("holo_birthday_today", who=_and(born_today), **a))
@@ -761,8 +745,69 @@ class Features:
             return out
         return await self._cached(f"song:{song['id']}", 30 * 86400, fetch, disk=True)
 
+    async def artist_profile(self, artist: str) -> dict:
+        """Who the artist is, from MusicBrainz: person or group, where from, since when, tags.
+        Cached a month; {} when unknown."""
+        async def fetch():
+            d = await self._get("https://musicbrainz.org/ws/2/artist/", query=f'artist:"{artist}"', fmt="json", limit="5")
+            for x in d.get("artists") or []:
+                if int(x.get("score") or 0) < 90:
+                    continue
+                names = {_norm(x.get("name", "")), _norm(x.get("sort-name", ""))}
+                names |= {_norm(al.get("name", "")) for al in x.get("aliases") or []}
+                if _norm(artist) not in names:
+                    continue
+                tags = sorted(x.get("tags") or [], key=lambda t: -int(t.get("count") or 0))
+                area = (x.get("area") or {}).get("name") or (x.get("begin-area") or {}).get("name") or ""
+                return {"type": x.get("type") or "", "gender": x.get("gender") or "", "area": area,
+                        "begin": ((x.get("life-span") or {}).get("begin") or "")[:4],
+                        "ended": bool((x.get("life-span") or {}).get("ended")),
+                        "tags": [t["name"] for t in tags if t.get("name")][:4],
+                        "about": x.get("disambiguation") or ""}
+            return {}
+        try:
+            return await self._cached(f"mbartist:{_norm(artist)}", 30 * 86400, fetch, disk=True)
+        except Exception as e:
+            log.info("musicbrainz for %s: %s", artist, e)
+            return {}
+
+    async def _library_clues(self, song: dict, title: str) -> dict:
+        """What the library says: how many songs by this artist, and another one of theirs."""
+        if not self.nav:
+            return {}
+        try:
+            lib = await self.nav.library()
+        except Exception as e:
+            log.info("library for the song quiz: %s", e)
+            return {}
+        artist = _norm(song["artist"])
+        mine = [x for x in lib if _norm(x.get("artist", "")) == artist]
+        others = sorted({speech.song_title(x.get("title", "")) for x in mine
+                         if _norm(speech.song_title(x.get("title", ""))) != _norm(title)
+                         and _mask(speech.song_title(x.get("title", "")), [title], "") is not None
+                         and readable(speech.song_title(x.get("title", "")), 60)})
+        albums = {x.get("album") for x in mine if x.get("album")}
+        return {"count": len(mine), "others": others, "albums": len(albums)}
+
+    async def _lyric_line(self, song: dict, title: str) -> str:
+        """One line from the middle of the lyrics that doesn't give the title or the artist away."""
+        if not self.nav:
+            return ""
+        try:
+            ly = await self.nav.lyrics(song)
+        except Exception:
+            return ""
+        lines = [re.sub(r"\s+", " ", x["text"]).strip() for x in (ly or {}).get("lines", [])]
+        good = [x for x in lines if 18 <= len(x) <= 90 and not re.search(r"[\[\]{}<>]|^\(|:$", x)
+                and _mask(x, [title, song["artist"]], "") is not None]
+        if not good:
+            return ""
+        middle = good[len(good) // 4: max(len(good) // 4 + 1, 3 * len(good) // 4)]
+        return random.choice(middle or good).rstrip(",;.")
+
     async def song_story(self, P, song: dict, ctx: dict) -> list[str]:
-        """Guess the song first (clues, then a five-second sample), the reveal, its story, then the song."""
+        """Guess the song first (several clues, vague to revealing, some of them little stories, then
+        a five-second sample), the reveal, its story, then the song."""
         info = await self.song_info(song)
         year = int(song.get("year") or 0)
         album = (song.get("album") or "").strip()
@@ -781,7 +826,9 @@ class Features:
         def hidden(text: str) -> str | None:
             """The song's title and its artist taken out of a sentence (None if they'd slip through)."""
             t = _mask(text.rstrip("."), [title], "this song")
-            t = _mask(t, [song["artist"]], "the artist") if t else None
+            t = re.sub(r"[\"“”'‘’]this song[\"“”'‘’]", "this song", t, flags=re.I) if t else None
+            t = t[:1].upper() + t[1:] if t else None
+            t = _mask(t, [song["artist"]], "the artist", parts=True) if t else None
             if not t:
                 return None
             t = re.sub(r"\b(the artist) are\b", r"\1 is", t, flags=re.I)
@@ -790,35 +837,74 @@ class Features:
                        r"\1 whose name I'm keeping secret", t, flags=re.I)
             return t
 
-        # ---- the guessing game: two clues, a sample, the reveal
-        clues = []
+        prof, lib, line = await asyncio.gather(self.artist_profile(song["artist"]),
+                                               self._library_clues(song, title), self._lyric_line(song, title))
+        spoken = pron.spoken(song) if pron else ""
+
+        # ---- the clues, vague to revealing
+        weak, middle, strong = [], [], []
         if a["decade"] and a["genre"]:
-            clues.append(P.pick("song_clue_decade_genre", **a))
+            weak.append(("era", lambda: P.pick("song_clue_decade_genre", **a)))
         elif a["decade"]:
-            clues.append(P.pick("song_clue_decade", **a))
+            weak.append(("era", lambda: P.pick("song_clue_decade", **a)))
         elif a["genre"]:
-            clues.append(P.pick("song_clue_genre", **a))
-        used_lead = False
+            weak.append(("era", lambda: P.pick("song_clue_genre", **a)))
+        if spoken:
+            weak.append(("lang", lambda: P.pick("song_clue_lang", language=spoken, **a)))
+        dur = float(song.get("duration") or 0)
+        if dur > 30:
+            length = ("a short one, under three minutes" if dur < 170 else "a long one, over six minutes" if dur > 360
+                      else f"about {speech.num(int(round(dur / 60)))} minutes long")
+            weak.append(("length", lambda: P.pick("song_clue_length", length=length, **a)))
+        tags = [t for t in prof.get("tags", []) if _mask(t, [title, song["artist"]], "") is not None
+                and t.lower() != (genre or "").lower()][:3]
+        if tags and not a["genre"]:
+            weak.append(("tags", lambda: P.pick("song_clue_tags", tags=_and(tags), **a)))
+        who = _who(prof)
+        if who and _mask(who, [title, song["artist"]], "") is not None:
+            middle.append(("who", lambda: P.pick("song_clue_who", who=who, **a)))
+        if a["year"] and a["decade"]:
+            middle.append(("year", lambda: P.pick("song_clue_year", **a)))
+        if lib.get("count"):
+            if lib["count"] == 1:
+                middle.append(("count", lambda: P.pick("song_clue_only", **a)))
+            else:
+                middle.append(("count", lambda: P.pick("song_clue_count", count=_num(lib["count"]), **a)))
+        if album and _mask(album, [title, song["artist"]], "") is not None:
+            middle.append(("album", lambda: P.pick("song_clue_album", **a)))
+        sfacts = [(f, m) for f, m in ((f, hidden(f)) for f in info["facts"]) if m and len(m) < 300]
+        afacts = [(f, m) for f, m in ((f, hidden(f)) for f in info["artist_facts"]) if m and len(m) < 300]
+        for i, (f, m) in enumerate(sfacts[:2]):
+            middle.append((f"story{i}", lambda m=m: _clue(P, "song_clue_story", "fact", m, a)))
+        for i, (f, m) in enumerate(afacts[:1]):
+            middle.append((f"astory{i}", lambda m=m: _clue(P, "song_clue_artist_story", "fact", m, a)))
         lead0 = hidden(info["lead"][0]) if info["lead"] else None
         artist0 = hidden(info["artist_lead"]) if info["artist_lead"] else None
         if lead0 and len(lead0) < 260:
-            clues.append(_clue(P, "song_clue_about", "about", lead0, a))
-            used_lead = True
-        elif artist0:
-            clues.append(_clue(P, "song_clue_artist", "about", artist0, a))
+            strong.append(("lead", lambda: _clue(P, "song_clue_about", "about", lead0, a)))
+        if artist0 and len(artist0) < 300:
+            strong.append(("artist_lead", lambda: _clue(P, "song_clue_artist", "about", artist0, a)))
+        if lib.get("others"):
+            other = random.choice(lib["others"])
+            said_other = pron.title(song, other) if pron else other
+            strong.append(("other", lambda: P.pick("song_clue_other", other=said_other, **a)))
+        if line:
+            said_line = pron.title(song, line) if pron else line
+            strong.append(("lyric", lambda: P.pick("song_clue_lyric", line=said_line, **a)))
+        clues, used = _choose([weak, middle, strong], [2, 3, 1], prefer={1: "story"})
+
         start = float(song.get("start_at", 0)) + max(20.0, float(song.get("duration", 180)) * 0.35)
         out = [P.pick("song_corner_title", **a), P.pick("song_quiz_intro", **a)]
-        leads = ["quiz_first", "quiz_second"]
-        for lead, clue in zip(leads, clues):
-            out.append(f"{P.pick(lead)} {clue[:1].upper() + clue[1:]}")
+        for i, clue in enumerate(clues):
+            out.append(_led(P, "quiz_first" if i == 0 else "quiz_second" if i == 1 else "quiz_next", clue))
         out.append(P.pick("song_sample_intro", **a))
         out.append(speech.clip_marker(song["id"], start, SAMPLE_SECONDS))
         out.append(P.pick("song_sample_suspense", **a))
         out.append(P.pick("song_reveal", **a))
-        # ---- the story
+        # ---- the story (what the clues already told isn't told again)
         if info["lead"]:
-            rest = info["lead"][1:3] if used_lead else info["lead"][:3]
-            if not used_lead:
+            rest = info["lead"][1:3] if "lead" in used else info["lead"][:3]
+            if "lead" not in used:
                 out.append(_clue(P, "song_corner_about", "about", rest[0].rstrip("."), a))
                 rest = rest[1:]
             out += rest
@@ -829,16 +915,19 @@ class Features:
                 out.append(P.pick("song_corner_album", **a))
             elif a["year"]:
                 out.append(P.pick("song_corner_year", **a))
-        if info["artist_lead"]:
+        if info["artist_lead"] and "artist_lead" not in used:
             out.append(_clue(P, "song_corner_artist", "about", info["artist_lead"].rstrip("."), a))
-        facts = info["facts"]
+        told = {sfacts[int(k[5:])][0] for k in used if k.startswith("story")}
+        told |= {afacts[int(k[6:])][0] for k in used if k.startswith("astory")}
+        facts = [f for f in info["facts"] if f not in told]
         out += _facts(P, facts, "song_corner_fact", a)
         if len(facts) < 3 and info["artist_facts"]:
-            out += _facts(P, info["artist_facts"][:3 - len(facts)], "song_corner_artist_fact", a)
-        if not info["lead"] and not facts and not info["artist_lead"]:
+            more = [f for f in info["artist_facts"] if f not in told][:3 - len(facts)]
+            out += _facts(P, more, "song_corner_artist_fact", a)
+        if not info["lead"] and not info["facts"] and not info["artist_lead"]:
             out.append(P.pick("song_corner_noinfo", **a))
         out.append(P.pick("song_corner_listen", **a))
-        return out
+        return [x[:1].upper() + x[1:] if x and not x.startswith("[[") else x for x in out]
 
     # ---- Horror corner ----------------------------------------------------
     # Stories from the Creepypasta Wiki (creepypasta.fandom.com): the user stories are CC BY-SA, so they
@@ -989,7 +1078,7 @@ def _clue(P, key: str, field: str, value: str, a: dict) -> str:
     """Pick a clue sentence around a piece of free text, lowercasing its first word when the text
     lands mid-sentence ('On stream, she is...', not 'On stream, She is...')."""
     line = P.pick(key, **{**a, field: "\x00"})
-    if re.search(r"(,|\b(?:that|where|this|like|is|are|says)) \x00", line):
+    if re.search(r"(,|:|\b(?:that|where|this|like|is|are|says)) \x00", line):
         value = _lower_first(value)
     return line.replace("\x00", value)
 
@@ -1004,12 +1093,70 @@ def _name_words(name: str) -> list[str]:
     return words or [name.lower()]
 
 
+def _choose(groups: list[list], counts: list[int], prefer: dict | None = None) -> tuple[list[str], set[str]]:
+    """Clues vague to revealing: counts[i] of them from groups[i] (each a list of (key, make_text)).
+    What a short group can't give is taken from the next one, and anything still missing from what's
+    left, just before the last (strongest) clue. prefer = {group index: key prefix} puts those first."""
+    used: set[str] = set()
+    picked, carry = [], 0
+    for i, (group, n) in enumerate(zip(groups, counts)):
+        opts = [o for o in group if o[0] not in used]
+        random.shuffle(opts)
+        if prefer and i in prefer:
+            first = [o for o in opts if o[0].startswith(prefer[i])][:1]
+            opts = first + [o for o in opts if o not in first]
+        take = opts[:n + carry]
+        carry = n + carry - len(take)
+        for k, f in take:
+            used.add(k)
+            picked.append((k, f))
+    if carry:
+        rest = [o for g in groups for o in g if o[0] not in used]
+        random.shuffle(rest)
+        extra = rest[:carry]
+        used |= {k for k, _ in extra}
+        picked = picked[:-1] + extra + picked[-1:] if picked else extra
+    texts = [t for t in (f() for _, f in picked) if t]
+    return texts, used
+
+
+def _who(prof: dict) -> str:
+    """'a band from Japan, formed in 1999' / 'a female solo artist from Italy, born in 1987'."""
+    kind = {"Group": "band", "Person": "solo artist", "Orchestra": "orchestra", "Choir": "choir",
+            "Character": "virtual singer"}.get(prof.get("type") or "", "")
+    if not kind:
+        return ""
+    if kind == "solo artist" and prof.get("gender") in ("Female", "Male"):
+        kind = prof["gender"].lower() + " " + kind
+    area = prof.get("area") or ""
+    if re.match(r"(United|Netherlands|Philippines|Czech Republic|Dominican Republic)\b", area):
+        area = "the " + area
+    out = ("an " if kind[0] in "aeiou" else "a ") + kind + (f" from {area}" if area else "")
+    year = prof.get("begin") or ""
+    if year.isdigit() and int(year) > 1900:
+        out += (", formed in " if kind in ("band", "orchestra", "choir") else
+                ", born in " if "solo" in kind else ", around since ") + speech.year(int(year))
+        if prof.get("ended") and kind == "band":
+            out += ", and no longer together"
+    return out
+
+
+def _led(P, lead: str, clue: str) -> str:
+    """'Second clue: it's sung in Japanese.' A clue with its own opening ('Some backstory: ...') goes
+    without one, so it never sounds like 'Next hint: A bit of history: ...'."""
+    clue = clue[:1].upper() + clue[1:]
+    if re.match(r"[^:.!?]{3,50}:\s", clue) or re.match(r"[^.!?]{3,40}\?\s", clue):
+        return clue
+    return f"{P.pick(lead)} {clue}"
+
+
 def _quiz(P, corner: str, clues: list[str], a: dict) -> list[str]:
     """'Can you guess today's Pokémon? First clue: ... Second clue: ... Last clue: ... Got it? It's Pikachu!'"""
-    leads = ["quiz_first", "quiz_second", "quiz_last"] if len(clues) >= 3 else ["quiz_first", "quiz_last"]
+    n = len(clues)
+    leads = ["quiz_first", "quiz_second"] + ["quiz_next"] * (n - 3) + ["quiz_last"] if n >= 3 else ["quiz_first", "quiz_last"]
     out = [P.pick(f"quiz_intro_{corner}", **a)]
     for lead, clue in zip(leads, clues):
-        out.append(f"{P.pick(lead)} {clue[:1].upper() + clue[1:]}")
+        out.append(_led(P, lead, clue))
     out.append(P.pick("quiz_suspense", **a))
     out.append(P.pick(f"quiz_reveal_{corner}", **a))
     return out
@@ -1019,7 +1166,7 @@ _DET = r"(?:\b(?:these|those|the|a|an|this|that)\s+)?"
 _STOP = {"the", "and", "of", "no", "to", "a", "an", "in", "on", "for", "with", "wa", "ga", "de", "la", "le", "el"}
 
 
-def _mask(text: str, names: list[str], instead: str) -> str | None:
+def _mask(text: str, names: list[str], instead: str, parts: bool = False) -> str | None:
     """Hide a name in a clue: 'Pikachu stores electricity' -> 'This Pokémon stores electricity'.
     With instead="" it only checks. None if the name (or a word of it) would still slip through:
     better no clue than a spoiled one."""
@@ -1030,7 +1177,7 @@ def _mask(text: str, names: list[str], instead: str) -> str | None:
         tokens |= {w for w in re.findall(r"[\w'-]+", name.lower()) if len(w) >= 3 and w not in _STOP}
         if instead:
             out = re.sub(_DET + re.escape(name) + r"\b", instead, out, flags=re.I)
-    if instead.lower() in ("she", "he", "they"):  # a person: "Marine loves pirates" -> "She loves pirates"
+    if parts or instead.lower() in ("she", "he", "they"):  # a person: "Marine loves pirates" -> "She loves pirates"
         for tok in sorted(tokens, key=len, reverse=True):
             out = re.sub(_DET + r"\b" + re.escape(tok) + r"\b", instead, out, flags=re.I)
         out = re.sub(r"\b(" + re.escape(instead) + r")(?:\s+" + re.escape(instead) + r")+\b", r"\1", out, flags=re.I)

@@ -54,6 +54,7 @@ async def run() -> None:
     pron = Pronunciation(cfg, nav)  # titles and names in their own language, from the language playlists
     planner.writer.pron = pron
     planner.writer.features.pron = pron
+    planner.writer.features.nav = nav
 
     app = build_app(cfg, planner, broadcaster, tts, sports)
     runner = web.AppRunner(app, access_log=None)
@@ -119,7 +120,7 @@ async def check() -> None:
 
     def noting(*a, **k):
         line = " ".join(str(x) for x in a)
-        if "ERROR" in line or "NOT AVAILABLE" in line or "NO ITEMS" in line or "SLOW" in line:
+        if "ERROR" in line or "NOT AVAILABLE" in line or "NO ITEMS" in line or "SLOW" in line or "FEW CLUES" in line:
             problems.append(line)
         real_print(*a, **k)
     builtins.print = noting
@@ -315,6 +316,20 @@ async def _check_more(cfg, nav, sources, data_dir, kinds) -> None:
                 else:
                     print(f"song corner: OK, but none of {len(sample)} random songs has a Wikipedia article "
                           "(it will use the album, year and genre tags)")
+                # the guessing game: how many clues a song gets before the sample
+                from .formats import _who
+                from .pronounce import Pronunciation
+                from .segments import SegmentWriter
+                feats.nav = nav
+                feats.pron = Pronunciation(cfg, nav)
+                await feats.pron.refresh(force=True)
+                sng = (best or (sample[0], None))[0]
+                lines = await feats.song_story(SegmentWriter(cfg, None, {}).phrases(), sng, {"station": cfg["station"]["name"]})
+                clip = next((i for i, x in enumerate(lines) if x.startswith("[[clip:")), 0)
+                n = max(0, clip - 3)
+                prof = await feats.artist_profile(sng["artist"])
+                print(f"song quiz: {'OK' if n >= 4 else 'FEW CLUES'}, '{sng['title']}' gets {n} clues before the sample; "
+                      f"MusicBrainz: {_who(prof) or 'nothing found for ' + repr(sng['artist'])}")
                 await feats.close()
     except Exception as e:
         print(f"library / song corner: ERROR {e}")

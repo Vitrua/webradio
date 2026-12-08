@@ -40,11 +40,13 @@ services:
       - "traefik.http.routers.radio.service=radio"
     networks:
       - traefik-public-music       # the network Navidrome is on, so http://navidrome:4533 resolves
+    cpu_shares: 2048               # when the N100 is busy (e.g. Jellyfin transcoding), the radio gets
+                                   # twice the share of an ordinary container, so the voice stays on time
     deploy:
       resources:
         limits:
-          cpus: "1.5"              # voice rendering never takes more than half the N100
-          memory: 1500M
+          cpus: "2"                # voice rendering never takes more than half the N100
+          memory: 2500M            # the voice model (~0.8 GB) stays loaded; 'check' loads a second copy
     restart: unless-stopped
 
 networks:
