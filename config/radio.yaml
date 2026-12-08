@@ -380,6 +380,7 @@ calendar:
 pronunciation:
   enabled: true
   playlists: {}                # e.g. { "Canzoni di casa": it, "Anime OST": ja }
+  folder: "/music"             # also read the playlist files (.m3u) in the music folder (mounted read-only)
 
 # ─── Messages from Discord ────────────────────────────────────────────────────
 # Write or record a voice message in one channel of your Discord server: the radio reads it (or plays

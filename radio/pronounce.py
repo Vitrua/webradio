@@ -9,9 +9,11 @@ way, which is close to how Japanese sounds) and speaks the whole sentence in one
 from __future__ import annotations
 
 import logging
+import os
 import re
 import time
 from collections import Counter
+from pathlib import Path
 
 log = logging.getLogger("radio.pronounce")
 
@@ -167,11 +169,34 @@ class Pronunciation:
                 artist = (s.get("artist") or "").strip().lower()
                 if artist:
                     per_artist.setdefault(artist, Counter())[lang] += 1
+        # playlist files (.m3u) in the music folder, read directly: works even when Navidrome doesn't
+        # show those playlists to the radio's user
+        folder = self.settings.get("folder", "/music")
+        if folder and os.path.isdir(folder):
+            try:
+                file_songs, file_found = await self._from_files(folder)
+                for sid, (lang, artist) in file_songs.items():
+                    songs.setdefault(sid, lang)
+                    if artist:
+                        per_artist.setdefault(artist.lower(), Counter())[lang] += 1
+                found.update(file_found)
+            except Exception as e:
+                log.info("pronunciation: reading playlist files: %s", e)
         self.songs, self.playlists = songs, found
         self.artists = {a: c.most_common(1)[0][0] for a, c in per_artist.items()
                         if c.most_common(1)[0][1] >= 0.6 * sum(c.values())}
         if found:
             log.info("pronunciation: %s", ", ".join(f"{n} = {l}" for n, l in found.items()))
+
+    async def _from_files(self, folder: str) -> tuple[dict, dict]:
+        """Songs of the language playlist files under the music folder, matched to the library by
+        artist and title (from the playlist's own #EXTINF lines, or the file's tags)."""
+        import asyncio
+        lib = await self.nav.library()
+        index = {}
+        for s in lib:
+            index.setdefault(_key(s.get("artist", ""), s.get("title", "")), s["id"])
+        return await asyncio.to_thread(_scan_playlists, folder, index, self.settings.get("playlists") or {})
 
     def song_lang(self, song: dict) -> str | None:
         return self.songs.get(song.get("id")) or self.artist_lang(song.get("artist") or "")
@@ -184,3 +209,107 @@ class Pronunciation:
 
     def artist(self, song: dict) -> str:
         return mark(song.get("artist") or "", self.artist_lang(song.get("artist") or "") or self.song_lang(song))
+
+
+PLAYLIST_EXT = (".m3u", ".m3u8")
+
+
+def _key(artist: str, title: str) -> str:
+    """A loose match key: case, accents of punctuation and '(Remastered 2011)' don't matter."""
+    from .speech import song_title
+    a = re.sub(r"\s*(feat\.?|ft\.?|featuring|&|,|;|/).*$", "", artist or "", flags=re.I)
+    norm = lambda x: re.sub(r"[^\w]+", " ", x.lower()).strip()  # noqa: E731
+    return norm(a) + "|" + norm(song_title(title or ""))
+
+
+def _scan_playlists(folder: str, index: dict, overrides: dict) -> tuple[dict, dict]:
+    root = Path(folder)
+    files = [p for p in root.rglob("*") if p.suffix.lower() in PLAYLIST_EXT and p.is_file()]
+    songs, found = {}, {}
+    by_tail = None  # music files by their last path parts, built only if a playlist needs it
+    for pl in files:
+        lang = language_of(pl.stem, overrides)
+        if not lang:
+            continue
+        try:
+            text = pl.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            continue
+        matched = 0
+        extinf = None
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if line.upper().startswith("#EXTINF"):
+                extinf = line.split(",", 1)[1].strip() if "," in line else None
+                continue
+            if line.startswith("#"):
+                continue
+            artist = title = None
+            if extinf and " - " in extinf:
+                artist, title = extinf.split(" - ", 1)
+            extinf = None
+            sid = index.get(_key(artist, title)) if artist else None
+            if not sid:  # read the file's own tags
+                path = _resolve(pl.parent, line, root)
+                if path is None:
+                    if by_tail is None:
+                        by_tail = _tails(root)
+                    path = _by_tail(by_tail, line)
+                if path is not None:
+                    artist, title = _tags(path)
+                    sid = index.get(_key(artist, title)) if artist and title else None
+            if sid:
+                songs[sid] = (lang, artist or "")
+                matched += 1
+        if matched:
+            found[f"{pl.stem} (file)"] = lang
+            log.info("pronunciation: %s: %d songs in %s", pl.name, matched, lang)
+    return songs, found
+
+
+def _resolve(base: Path, entry: str, root: Path) -> Path | None:
+    entry = entry.replace("\\", "/")
+    if entry.lower().startswith("file://"):
+        from urllib.parse import unquote, urlparse
+        entry = unquote(urlparse(entry).path)
+    for cand in (base / entry, root / entry.lstrip("/")):
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            pass
+    return None
+
+
+def _tails(root: Path) -> dict:
+    """Music files by their last three, two and one path parts (lowercase), to find songs whose
+    playlist entries point to another computer's folders (iTunes on Windows...)."""
+    out = {}
+    for p in root.rglob("*"):
+        if p.suffix.lower() in (".mp3", ".m4a", ".flac", ".ogg", ".opus", ".wav", ".aac", ".wma", ".aiff"):
+            parts = [x.lower() for x in p.parts]
+            for n in (3, 2, 1):
+                out.setdefault("/".join(parts[-n:]), p)
+    return out
+
+
+def _by_tail(tails: dict, entry: str) -> Path | None:
+    parts = [x.lower() for x in re.split(r"[\\/]", entry) if x]
+    for n in (3, 2, 1):
+        hit = tails.get("/".join(parts[-n:]))
+        if hit:
+            return hit
+    return None
+
+
+def _tags(path: Path) -> tuple[str | None, str | None]:
+    try:
+        import mutagen
+        f = mutagen.File(str(path), easy=True)
+        if not f:
+            return None, None
+        return (f.get("artist") or [None])[0], (f.get("title") or [None])[0]
+    except Exception:
+        return None, None
