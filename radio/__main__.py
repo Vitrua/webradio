@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import random
 import logging
 import os
 import shutil
@@ -96,6 +97,9 @@ async def run() -> None:
                 nav.update(cfg["navidrome"])
                 await planner.replan()
             await pron.refresh()
+            feats = planner.writer.features
+            if not feats.riddle_bank.building and time.time() - getattr(feats, "_riddle_try", 0) > 3600:
+                asyncio.create_task(feats.refresh_riddles())  # the big riddle bank, built in the background
             await planner.extend(listening=broadcaster.listening())
             tts.maybe_unload(float(cfg["voice"]["keep_loaded_seconds"]))
             _cleanup(planner)
@@ -204,23 +208,57 @@ async def _check() -> None:
             print(f"kugo: ERROR {e}")
         await kugo.close()
     kinds = {i["type"] for r in cfg["segments"] for i in r["_items"]}
-    if kinds & {"pokemon_of_day", "anime_of_day", "popculture", "holo"}:
+    if kinds & {"pokemon_of_day", "anime_of_day", "popculture", "holo", "riddle"}:
         feats = Features(cfg, sources, data_dir)
-        today = datetime.now(cfg.tz).date()
-        checks = [("pokemon_of_day", "Pokémon of the day", feats.pokemon_data, lambda x: f"#{x['number']} {x['name']}"),
-                  ("anime_of_day", "anime/manga of the day", feats.anime_data, lambda x: f"{x['kind'].lower()}: {x['title']}"),
+        from .formats import pick_of_turn, turn_of
+        today = datetime.now(cfg.tz).replace(hour=12, minute=0)
+
+        def turns(kind):
+            """Today's airings of a corner: (time, turn)."""
+            out = []
+            for r in cfg["segments"]:
+                if any(i["type"] == kind for i in r["_items"]):
+                    for m in sorted(r.get("_at") or []):
+                        when = today.replace(hour=m // 60, minute=m % 60)
+                        out.append((when.strftime("%H:%M"), turn_of(r, when)))
+            return out
+
+        checks = [("pokemon_of_day", "Pokémon corner", feats.pokemon_data, lambda x: f"#{x['number']} {x['name']}"),
+                  ("anime_of_day", "anime/manga corner", feats.anime_data, lambda x: f"{x['kind'].lower()}: {x['title']}"),
                   ("popculture", "pop culture corner", feats.pop_data, lambda x: f"{x['category']}: {x['title']}")]
         for kind, label, fn, show in checks:
             if kind in kinds:
                 try:
-                    print(f"{label}: OK, today it's {show(await fn(today))}")
+                    shown = [f"{t} {show(await fn(n))}" for t, n in turns(kind)]
+                    print(f"{label}: OK, today " + "; ".join(shown))
                 except Exception as e:
                     print(f"{label}: ERROR {e}")
+        if "riddle" in kinds:
+            try:
+                bank = feats.riddle_bank
+                if not bank.bank() or bank.age_days() > 30:
+                    print("riddle corner: building the riddle bank (downloads ~9,000 riddles, a minute or two)…")
+                    print("  " + (await feats.refresh_riddles(force=True) or "nothing new"))
+                rs = feats.riddles()
+                left = bank.left(rs)
+                per_day = sum(len(r.get("_at") or []) for r in cfg["segments"] if any(i["type"] == "riddle" for i in r["_items"])) or 3
+                by = {}
+                for r in rs:
+                    by[r.get("src", "builtin")] = by.get(r.get("src", "builtin"), 0) + 1
+                verdict = "OK" if bank.bank() else "ERROR the riddle bank couldn't be downloaded (only the built-in riddles)"
+                print(f"riddle corner: {verdict}, {len(rs)} riddles (" + ", ".join(f"{k} {v}" for k, v in by.items())
+                      + f"), {len(rs) - left} asked so far, {left} never asked: enough for "
+                      f"{left / per_day / 365:.1f} years at {per_day} a day without a repeat")
+                sample = random.sample([r for r in rs if r.get("src") not in ("builtin", "yours")] or rs, k=min(3, len(rs)))
+                for r in sample:
+                    print(f"  e.g. {r['q']} -> {r['a']}")
+            except Exception as e:
+                print(f"riddle corner: ERROR {e}")
         if "holo" in kinds:
             try:
-                from .formats import pick_of_day
                 members = await feats.holo_members()
-                print(f"holo corner: OK, {len(members)} members; today's: {pick_of_day(members, today, 'holomem')['name']}")
+                shown = [f"{t} {pick_of_turn(members, n, 'holomem')['name']}" for t, n in turns("holo")]
+                print(f"holo corner: OK, {len(members)} members; today " + "; ".join(shown))
             except Exception as e:
                 print(f"holo corner: ERROR {e}")
         await feats.close()

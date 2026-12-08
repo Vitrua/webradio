@@ -58,7 +58,7 @@ class Planner:
         except (FileNotFoundError, json.JSONDecodeError):
             st = {}
         for k, v in {"items": [], "fired": {}, "recent_songs": [], "recent_artists": [],
-                     "bags": {}, "counters": {}, "queue": [], "timers": []}.items():
+                     "bags": {}, "counters": {}, "queue": [], "timers": [], "riddles": []}.items():
             st.setdefault(k, v)
         st.pop("pending", None)  # older state files
         return st
@@ -152,6 +152,16 @@ class Planner:
             keep_until = after or time.time() + 10
             later = [it for it in self.items if it["start"] > keep_until]
             dropped = [it for it in later if not it.get("inserted")]
+            for it in dropped:  # a riddle not asked after all, or its answer to be planned again
+                if it.get("riddle_ask"):
+                    self.state["riddles"] = [r for r in self.state["riddles"] if r.get("seg") != it["id"]]
+                    feats = getattr(self.writer, "features", None)
+                    if feats is not None and hasattr(feats, "riddle_bank"):
+                        feats.riddle_bank.unmark(it["riddle_ask"])  # not asked after all: still new
+                if it.get("riddle_answer"):
+                    for r in self.state["riddles"]:
+                        if r["answered"] == it["id"]:
+                            r["answered"] = None
             waiting = [it for it in later if it.get("inserted")]  # listener messages and requests stay
             self.state["items"] = [it for it in self.items if it["start"] <= keep_until]
             for it in dropped:
@@ -345,6 +355,21 @@ class Planner:
         countdown = None if hold else self._countdown_at(t)
         if countdown and not listening and self.cfg["countdown"].get("when_idle", "skip") == "skip":
             countdown = None
+        riddle = None if hold else self._riddle_due(t)
+        if riddle:  # the answer to the riddle asked an hour ago, at the first break after it's due
+            rc = self.cfg.data.get("riddle") or {}
+            rule = {"name": "Riddle answer", "title": "🧩 Riddle answer", "_days": set(range(7)),
+                    "_items": [{"type": "riddle_answer", "riddle": riddle["id"],
+                                "ago": round((t - riddle["asked"]) / 60)}],
+                    "sting": rc.get("sting", "auto:riddle"), "voice": rc.get("voice", ""), "talk_over": 0}
+            n = len(self.items)
+            after = await self._between_songs(rule, song, t)
+            if after is not None:
+                seg = next((it for it in self.items[n:] if it["kind"] == "segment"), None)
+                riddle["answered"] = seg["id"] if seg else "?"
+                if seg:
+                    seg["riddle_answer"] = riddle["id"]
+                return after
         for rule in self.cfg["segments"]:
             every = rule.get("every_songs")
             if not every or local.weekday() not in rule["_days"]:
@@ -370,6 +395,16 @@ class Planner:
             if after is not None:
                 return after
         return t
+
+    def _riddle_due(self, t: float) -> dict | None:
+        """A riddle whose answer is due by t (and not given yet). Old ones are forgotten."""
+        keep = []
+        for r in self.state["riddles"]:
+            if r["answered"] and r["due"] < t - 6 * 3600 or not r["answered"] and r["due"] < t - 3 * 3600:
+                continue
+            keep.append(r)
+        self.state["riddles"] = keep
+        return next((r for r in keep if not r["answered"] and r["due"] <= t), None)
 
     async def _between_songs(self, rule: dict, song: dict | None, t: float) -> float | None:
         """Air one every-N-songs segment at t; returns where the next song starts (None: nothing said)."""
@@ -793,11 +828,17 @@ class Planner:
         seg = self._add({"kind": "segment", "start": start, "end": start + dur, "file": path[0],
                          "title": rule.get("title") or rule["name"], "artist": self.cfg["station"]["name"],
                          "slot": slot, "text": plain(paragraphs)})
+        if quiz and quiz.get("corner") == "riddle-ask":  # the answer comes about an hour later
+            after = float((self.cfg.data.get("riddle") or {}).get("answer_after_minutes", 60)) * 60
+            self.state["riddles"].append({"id": quiz["riddle"], "asked": seg["start"], "due": seg["start"] + after,
+                                          "seg": seg["id"], "answered": None})
+            seg["riddle_ask"] = quiz["riddle"]
         if quiz and quiz.get("clue_par"):
             marks = self._marks or _estimate_marks(paragraphs, dur)
             at = lambda i: seg["start"] + (marks[i] if i < len(marks) else dur)  # noqa: E731
             seg["quiz"] = {"corner": quiz["corner"], "answers": quiz["answers"], "answer": quiz["answer"],
                            "artist": quiz.get("artist", ""), "parts": quiz.get("parts", False),
+                           "riddle": quiz.get("riddle"), "question": quiz.get("question"),
                            "clues": [round(at(i), 2) for i in quiz["clue_par"]],
                            "reveal": round(at(quiz["reveal_par"]), 2)}
         return seg

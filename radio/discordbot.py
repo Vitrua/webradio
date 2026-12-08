@@ -46,6 +46,8 @@ CMD_REQUEST = {"request", "req", "play", "metti", "suona", "richiesta", "richied
 CMD_SCORE = {"score", "scores", "leaderboard", "classifica", "punti"}
 CMD_HELP = {"help", "aiuto", "?"}
 CMD_PANEL = {"panel", "pannello"}
+CMD_ANSWER = {"answer", "guess", "riddle", "risposta", "indovinello"}
+RIDDLE_POINTS = 3     # a solved riddle (+1 for the first)
 CORNER_NAMES = {"Pokémon": "Pokémon", "anime": "anime", "manga": "manga", "pop culture": "pop culture",
                 "hololive": "holo", "song": "song"}
 MAX_GUESSES = 3      # per person and quiz; the first right one counts
@@ -92,7 +94,7 @@ class DiscordInbox:
             self.state = json.loads(self.state_file.read_text())
         except Exception:
             self.state = {}
-        for k in ("announced", "done", "scores"):
+        for k in ("announced", "done", "scores", "riddles"):
             self.state.setdefault(k, {})
 
     @property
@@ -211,6 +213,10 @@ class DiscordInbox:
             return await reply(self._scoreboard())
         audio = [a for a in msg.attachments
                  if (a.content_type or "").startswith("audio") or a.filename.lower().endswith(AUDIO_EXT)]
+        riddle = self._riddle_for(msg, word)
+        if riddle and not audio:
+            guess = rest if word in CMD_ANSWER and rest else content
+            return await self._riddle_guess(msg, riddle, guess)
         quiz = self._open_quiz()
         if quiz and not audio and content:
             return await self._guess(msg, quiz, content)
@@ -287,6 +293,7 @@ class DiscordInbox:
                 "• `timer 19:00 pizza`, `timer 25m`, `timer 1h30 laundry`: a **countdown** on air and an alarm.\n"
                 "• `timers` lists them, `cancel timer` removes one.\n"
                 "• During a **quiz**, your messages here are guesses: the earlier you get it, the more points.\n"
+                "• **Riddles**: reply to the riddle post (or write `answer …`) before the answer goes on air.\n"
                 "• `score`: this month's quiz scoreboard. `panel`: the buttons again.\n"
                 "Slash commands too: /request, /timer, /timers, /score, /onair.")
 
@@ -305,9 +312,95 @@ class DiscordInbox:
         now = time.time()
         for it in self._quizzes():
             q = it["quiz"]
+            if q["corner"].startswith("riddle"):
+                continue
             if q["clues"] and q["clues"][0] - GUESS_EARLY <= now <= q["reveal"]:
                 return it
         return None
+
+    # ---- riddles: posted when asked on air, answered by replying, solved an hour later ----
+    def _riddle_for(self, msg, word: str) -> dict | None:
+        """The open riddle this message answers: a reply to its post, or 'answer …'."""
+        open_ = {rid: r for rid, r in self.state["riddles"].items() if not r.get("solved")}
+        if not open_:
+            return None
+        ref = getattr(getattr(msg, "reference", None), "message_id", None)
+        for rid, r in open_.items():
+            if ref and ref == r.get("post"):
+                return r
+        if word in CMD_ANSWER:
+            return max(open_.values(), key=lambda r: r["asked"])
+        return None
+
+    async def _riddle_guess(self, msg, r: dict, text: str) -> None:
+        mine = [g for g in r["guesses"] if g["uid"] == msg.author.id]
+        if len(mine) >= MAX_GUESSES:
+            await msg.add_reaction("✋")
+            return
+        r["guesses"].append({"uid": msg.author.id, "name": self._name(msg.author), "text": text[:200],
+                             "t": time.time(), "msg": msg.id})
+        self._save()
+        await msg.add_reaction("🤔")
+
+    async def _riddle_post(self, seg: dict) -> None:
+        q = seg["quiz"]
+        due = next((x["due"] for x in self.planner.state.get("riddles", []) if x["id"] == q["riddle"]),
+                   seg["start"] + 3600)
+        m = await self.channel.send(
+            f"🧩 **Riddle:** {q['question']}\nReply to this message with your answer (or write `answer …`). "
+            f"Up to {MAX_GUESSES} guesses each; {RIDDLE_POINTS} points if you get it, +1 for the first. "
+            f"The answer is on air around {ts(due)} ({ts(due, 'R')}).")
+        self.state["riddles"][q["riddle"]] = {"post": m.id, "question": q["question"], "answer": q["answer"],
+                                              "answers": q["answers"], "asked": time.time(), "guesses": []}
+
+    async def _riddle_results(self, seg: dict) -> None:
+        q = seg["quiz"]
+        r = self.state["riddles"].get(q["riddle"])
+        if not r or r.get("solved"):
+            return
+        r["solved"] = time.time()
+        winners, seen = [], set()
+        for g in sorted(r["guesses"], key=lambda g: g["t"]):
+            mark = "➖" if g["uid"] in seen else "❌"
+            if g["uid"] not in seen and guess_matches(g["text"], r["answers"]):
+                seen.add(g["uid"])
+                winners.append({**g, "points": RIDDLE_POINTS + (1 if not winners else 0)})
+                mark = "✅"
+            try:
+                await (await self.channel.fetch_message(g["msg"])).add_reaction(mark)
+            except Exception:
+                pass
+        month = datetime.now(self.cfg.tz).strftime("%Y-%m")
+        board = self.state["scores"].setdefault(month, {})
+        for w in winners:
+            e = board.setdefault(str(w["uid"]), {"name": w["name"], "points": 0, "wins": 0})
+            e["name"] = w["name"]
+            e["points"] += w["points"]
+            e["wins"] += 1
+        lines = [f"🧩 The answer to *{r['question']}* is **{r['answer']}**!"]
+        if winners:
+            lines.append(" · ".join(f"{'🥇' if i == 0 else '✅'} {w['name']} (+{w['points']})" for i, w in enumerate(winners)))
+            lines.append(self._scoreboard(short=True))
+        elif r["guesses"]:
+            lines.append("Nobody got it this time!")
+        try:
+            post = await self.channel.fetch_message(r["post"])
+            await post.reply("\n".join(lines), mention_author=False)
+        except Exception:
+            await self.channel.send("\n".join(lines))
+        if winners and self._part("quiz").get("on_air_results", True):
+            P = self.planner.writer.phrases()
+            line = P.pick("riddle_winner", name=winners[0]["name"], points=speech.num(winners[0]["points"]),
+                          station=self.cfg["station"]["name"])
+            paras = [line]
+            if len(winners) > 1:
+                paras.append(P.pick("quiz_winner_others", others=_and([w["name"] for w in winners[1:]]),
+                                    station=self.cfg["station"]["name"]))
+            await self.planner.insert_next([self.planner.writer._clean(p) for p in paras], title="🧩 Riddle results",
+                                           voice=self.settings.get("voice") or None, sting="")
+        # forget solved riddles after a day
+        for rid in [k for k, v in self.state["riddles"].items() if v.get("solved") and v["solved"] < time.time() - 86400]:
+            del self.state["riddles"][rid]
 
     async def _guess(self, msg, seg: dict, text: str) -> None:
         key = self._quiz_key(seg)
@@ -337,6 +430,17 @@ class DiscordInbox:
         changed = False
         for seg in self._quizzes():
             q, key = seg["quiz"], self._quiz_key(seg)
+            if q["corner"] == "riddle-ask":
+                if q.get("riddle") and q["riddle"] not in self.state["riddles"] and q["reveal"] <= now < q["reveal"] + 1800:
+                    await self._riddle_post(seg)
+                    changed = True
+                continue
+            if q["corner"] == "riddle":
+                if q.get("riddle") in self.state["riddles"] and not self.state["riddles"][q["riddle"]].get("solved") \
+                        and q["reveal"] + 1 <= now:
+                    await self._riddle_results(seg)
+                    changed = True
+                continue
             first = q["clues"][0] if q["clues"] else seg["start"]
             if key not in self.state["announced"] and now < q["reveal"] and first - now <= ahead:
                 self.state["announced"][key] = now

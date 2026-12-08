@@ -34,6 +34,8 @@ voice:
   keep_loaded_seconds: 3600    # free the voice model's memory (~0.5 GB) after this much idle time;
                                # reloading it costs CPU, so keep it loaded while the radio is busy
   threads: 0                   # 0 = from the container's 'cpus' (1.5 -> 2 threads)
+  wit: 0.5                     # how often the speaker slips in a pun or a joke when there's a chance (0 = never, 1 = always)
+  max_quips: 2                 # at most this many jokes in one segment (never after the news)
 
 units:
   temperature: celsius         # or fahrenheit
@@ -135,19 +137,20 @@ segments:
   # ── mornings, every day ──
   # The day at a glance (weekdays; weekends drop local/world news and lunch, and add the weekend extra at
   # 10:00 and the weekend news at 13:00). Segments are at least 15 minutes apart, 30 after a horror story.
+  # Each riddle's answer comes at the first break an hour after it (about 11:10, 16:00, 19:50).
   # The Pokémon, anime, pop culture and holo corners stay in the daytime; the night has the horror story,
   # the song corner, the night weather and Kugo.
   #   00  Kugo 00:05 · song corner 00:20 · Kugo 00:45         12  world news 12:00 · song corner 12:20 · lunch 12:45
   #   01  horror 01:00 · night weather 01:30                  13  anime 13:20 · country overview 13:50
   #   02  Kugo 02:00 · song corner 02:20 · horror 02:40       14  Kugo 14:05 · song corner 14:20 · pop 14:45
-  #   03  Kugo 03:10 · night weather 03:30                    15  local news 15:30 · Italian sport 15:45
+  #   03  Kugo 03:10 · night weather 03:30                    15  riddle 15:00 · local news 15:30 · Italian sport 15:45
   #   04  Kugo 04:00 · song corner 04:20                      16  Kugo 16:00 · song corner 16:20 · Pokémon 16:35 · holo 16:55
   #   05  news 05:00 · news 05:45                             17  anime 17:15 · country overview 17:30 · Kugo 17:45
-  #   06  song corner 06:15 · news + your day 06:30 · Kugo    18  world news 18:00 · song corner 18:20
+  #   06  song corner 06:15 · news + your day 06:30 · Kugo    18  world news 18:00 · song corner 18:20 · riddle 18:50
   #   07  news 07:15 · Pokémon 07:40                          19  pop 19:20 · Kugo 19:35 · holo 19:50
   #   08  news + your day 08:00 · song corner 08:20 · news    20  Pokémon 20:05 · song corner 20:20 · Italian sport 20:40 · anime 20:55
   #   09  Kugo 09:00 · holo 09:15 · news 09:30 · anime 09:45  21  country overview 21:10 · evening outlook 21:25 · horror 21:50
-  #   10  song corner 10:20 · pop 10:40                       22  song corner 22:20 · pop 22:40
+  #   10  riddle 10:10 · song corner 10:25 · pop 10:40        22  song corner 22:20 · pop 22:40
   #   11  local news 11:00 · Kugo 11:15 · Pokémon 11:30 · holo 11:45   23  Kugo 23:00 · horror 23:20 · night weather 23:50
   - name: Morning news              # 05:00, 05:45, 06:30, 07:15, 08:00, 08:45, 09:30
     announce_as: "the morning news"
@@ -264,11 +267,20 @@ segments:
   - name: Song corner               # about every two hours, day and night
     announce_as: "the song corner"
     days: all
-    at: ["00:20", "02:20", "04:20", "06:15", "08:20", "10:20", "12:20", "14:20", "16:20", "18:20", "20:20", "22:20"]
+    at: ["00:20", "02:20", "04:20", "06:15", "08:20", "10:25", "12:20", "14:20", "16:20", "18:20", "20:20", "22:20"]
     timing: after_song
     talk_over: 6                    # the song fades in under "and now, let's listen to it"
     sting: "auto:songcorner"
     items: [song_story]
+
+  - name: Riddle                    # a riddle, said twice; the answer about an hour later (see riddle: below)
+    announce_as: "the riddle corner"
+    days: all
+    at: ["10:10", "15:00", "18:50"]
+    timing: after_song
+    voice: "af_heart"
+    sting: "auto:riddle"
+    items: [riddle]
 
   - name: Horror corner             # a creepypasta / nosleep-style story, the same one all night
     announce_as: "the horror corner"
@@ -388,6 +400,11 @@ pronunciation:
 # Write or record a voice message in one channel of your Discord server: the radio reads it (or plays
 # it) like a listener message, right after the song or segment on air. The bot's token goes in
 # RADIO_DISCORD_TOKEN in ~/traefik/.env; see the README for the setup.
+riddle:
+  answer_after_minutes: 60     # the answer comes at the first break after this long, with the riddle repeated
+  sting: "auto:riddle"
+  extra_file: "/config/riddles.yaml"  # your own riddles, added to the built-in 150 (see README)
+
 discord:
   enabled: true                # true once the bot is set up
   channel_id: 1579816985032663100   # right-click the channel in Discord > Copy Channel ID

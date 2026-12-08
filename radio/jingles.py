@@ -662,10 +662,27 @@ def _discord():
     return m.buf, 0
 
 
+def _riddle():
+    """~2.8 s: a curious question in music: a tiptoeing music-box figure that climbs and stops on an
+    unresolved note, with a glockenspiel 'hmm?' on top."""
+    m = Mix(3.0)
+    step = 0.16
+    for i, n in enumerate([69, 72, 71, 74, 72, 76]):          # sneaking up, two steps forward one back
+        m.add(music_box(hz(n), 1.0), i * step, 0.5, pan=-0.25 + 0.1 * i)
+    for i, n in enumerate([45, 0, 47, 0, 48, 0]):            # pizzicato bass, tiptoe
+        if n:
+            m.add(bass(hz(n), 0.22), i * step, 0.55)
+    q = 6 * step + 0.08
+    m.add(glock(hz(79), 1.6), q, 0.55, pan=0.25)              # "hmm..."
+    m.add(glock(hz(83), 1.8), q + 0.22, 0.6, pan=-0.25)       # "...?" (a leading tone that never resolves)
+    m.add(sweep_up(0.5, 600, 2400), q - 0.1, 0.12)
+    return m.buf, 0
+
+
 COMPOSE = {"news": _news, "upnext": _upnext, "sports": _sports, "station_id": _station_id,
            "pokemon": _pokemon, "anime": _anime, "popculture": _popculture, "holo": _holo, "kugo": _kugo,
            "alarm": _alarm, "countdown": _countdown, "horror": _horror,
-           "songcorner": _songcorner, "discord": _discord}
+           "songcorner": _songcorner, "discord": _discord, "riddle": _riddle}
 
 
 def _master(buf: np.ndarray, out: str, target: float = -16.0) -> None:

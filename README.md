@@ -119,6 +119,39 @@ Calendar events and birthdays need no new Google setup. The radio reads the `cal
 2. Make sure the script runs regularly, for example every hour with cron. The radio re-reads the file every 5 minutes.
 3. Check with `docker compose exec radio python -m radio check`. It lists today's events and today's and tomorrow's birthdays.
 
+## Wit
+
+The speaker has a sense of humour: about 200 puns and little jokes, slipped in when there's an
+opening. A coffee joke in the morning greeting, a Monday sigh, a weather pun that fits the sky
+("Fog in Lugano. The mist-ery continues."), a pun right after a corner's reveal (electric Pokémon get
+shocking ones, ghost types get spooky ones), a music joke in a back-announcement or before "coming up",
+a groan after a riddle's answer, a light joke after the horror story or one of Kugo's updates. Never
+after the news. `voice.wit` sets how often (0 = never, 1 = at every chance; default 0.5), `voice.max_quips`
+the most in one segment (default 2), and the same joke doesn't come back soon.
+
+## Riddle corner
+
+Three times a day (10:10, 15:00, 18:50) the speaker asks a riddle and says it twice. About an hour later,
+at the first break between songs after that, the riddle comes back: repeated, a moment to think, then the
+answer and a short explanation. On Discord the bot posts the riddle; reply to that post (or write
+`answer …`) with your guess, up to three. At the reveal it marks the guesses, gives 3 points for a right
+answer (+1 for the first), and the speaker names who solved it.
+
+Riddles never repeat. Besides 150 hand-written classics, the radio builds a bank of thousands more on
+the server (in the background on first start, refreshed monthly, kept in `data/riddles/`), from two
+free collections: RiddleSense (USC; its terms allow non-commercial use only, which a personal radio is)
+and "riddler" on Hugging Face (Apache-2.0). They're tidied up, near-copies and anything unsuitable for a
+friendly radio are dropped, and every riddle asked is recorded for good: none comes back until the
+whole bank has been used, which at three a day takes years. `check` shows how many are left and for how
+long they last. To add your own, create `config/riddles.yaml`:
+
+```yaml
+- q: "What has keys, but can't open a single lock?"
+  a: "a piano"
+  alt: ["keyboard", "piano"]        # other answers that count as right (optional)
+  why: "Eighty-eight keys, and not one door opened."   # read after the answer (optional)
+```
+
 ## The Discord channel: messages, quiz, requests and timers
 
 One channel of your Discord server is the radio's phone line:
@@ -236,6 +269,8 @@ Live football flashes are only produced while someone is listening. Back-announc
 | `radio/kugo.py` | Kugo's journey: reads the Kugo API and the city facts from vitrua.top, builds the updates |
 | `radio/pronounce.py` | titles and artist names in their own language, from the language playlists |
 | `radio/discordbot.py` | the Discord channel: messages on air, quiz guesses and scores, song requests, timers, control panel, slash commands |
+| `radio/riddles.py` | the 150 built-in riddles |
+| `radio/riddlebank.py` | the big riddle bank: download, clean-up, no repeats |
 | `radio/discordtools.py` | reading timers, checking guesses, finding requested songs |
 | `radio/personal.py` | calendar (.ics) events, birthdays and "radio countdown" appointments |
 | `radio/levels.py` | measures each song's loudness and silent ends, for even levels and tight crossfades |

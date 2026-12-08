@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import random
 import re
 import time
@@ -87,6 +88,28 @@ def pick_of_day(items: list, d: date, salt: str):
     order = list(range(len(items)))
     random.Random(salt).shuffle(order)
     return items[order[day_number(d) % len(items)]]
+
+
+def turn_of(rule: dict, when: datetime) -> int:
+    """Which airing this is, counting every airing since the start: each one gets its own subject
+    (4 airings a day = 4 different Pokémon), and none repeats until the whole list has been used."""
+    minute = when.hour * 60 + when.minute
+    times = sorted(rule.get("_at") or [])
+    if not times:
+        return day_number(when.date())
+    i = max([k for k, m in enumerate(times) if m <= minute] or [0])
+    if minute < times[0]:  # before the day's first airing (e.g. a late-night one belongs to yesterday)
+        return day_number(when.date()) * len(times) - 1
+    return day_number(when.date()) * len(times) + i
+
+
+def pick_of_turn(items: list, n: int, salt: str):
+    """The n-th pick from a fixed shuffled order: no repeats until the whole list has been used."""
+    if not items:
+        return None
+    order = list(range(len(items)))
+    random.Random(salt).shuffle(order)
+    return items[order[n % len(items)]]
 
 
 def airing(rule: dict, when: datetime) -> int:
@@ -193,6 +216,7 @@ class Features:
     def __init__(self, cfg, sources, data_dir: str):
         self.cfg = cfg
         self.sources = sources
+        self.data_dir = data_dir
         self.cache_file = Path(data_dir) / "features-cache.json"
         self._mem: dict[str, tuple[float, object]] = {}
         self._session: aiohttp.ClientSession | None = None
@@ -325,10 +349,10 @@ class Features:
         return ""
 
     # ---- Pokémon of the day ---------------------------------------------
-    async def pokemon_data(self, d: date) -> dict:
+    async def pokemon_data(self, turn: int) -> dict:
         async def fetch():
             count = (await self._get("https://pokeapi.co/api/v2/pokemon-species", limit="1")).get("count", 1025)
-            n = pick_of_day(list(range(1, count + 1)), d, "pokemon")
+            n = pick_of_turn(list(range(1, count + 1)), turn, "pokemon")
             sp = await self._get(f"https://pokeapi.co/api/v2/pokemon-species/{n}")
             pk = await self._get(f"https://pokeapi.co/api/v2/pokemon/{n}")
             chain = await self._get(sp["evolution_chain"]["url"]) if sp.get("evolution_chain") else {}
@@ -372,7 +396,7 @@ class Features:
                 "best_stat": STAT_NAMES.get(best, best), "best_value": stats.get(best, 0), "entries": entries,
                 "facts": await self._pokemon_facts(names.get("en") or pretty(sp["name"])),
             }
-        return await self._cached(f"pokemon2:{d}", 86400, fetch, disk=True)
+        return await self._cached(f"pokemon3:{turn}", 2 * 86400, fetch, disk=True)
 
     async def _pokemon_facts(self, name: str) -> list[str]:
         """Design, history and trivia from the Pokémon's own Wikipedia article, when it has one."""
@@ -388,9 +412,9 @@ class Features:
             log.info("pokemon facts for %s: %s", name, e)
             return []
 
-    async def pokemon(self, P, when: datetime, part: int, ctx: dict) -> list[str]:
+    async def pokemon(self, P, when: datetime, part: int, ctx: dict, turn: int | None = None) -> list[str]:
         """A guessing game first (three clues, vague to revealing), then the whole story."""
-        p = await self.pokemon_data(when.date())
+        p = await self.pokemon_data(day_number(when.date()) if turn is None else turn)
         a = {**ctx, "name": p["name"], "number": _num(p["number"]), "genus": p["genus"] or "Pokémon",
              "types": _and([t.title() for t in p["types"]]), "region": p["region"]}
         a["a_types"] = ("an " if a["types"][:1] in "AEIOU" else "a ") + a["types"]
@@ -426,6 +450,7 @@ class Features:
             entries = [e for e in entries if _mask(e.rstrip("."), hide, "this Pokémon") not in told] or entries
         q = _quiz(P, "pokemon", clues, a)
         self._note_quiz("Pokémon", [p["name"], p.get("japanese") or ""], p["name"], q, len(clues))
+        self.quiz["types"] = list(p["types"])  # for type puns after the reveal
         out = [P.pick("pokemon_title", **a)] + q
         # ---- the story
         out.append(P.pick("pokemon_intro" if p["region"] else "pokemon_intro_short", **a))
@@ -464,11 +489,11 @@ class Features:
         return out
 
     # ---- Anime / manga of the day ---------------------------------------
-    async def anime_data(self, d: date) -> dict:
-        kind = "ANIME" if day_number(d) % 2 == 0 else "MANGA"
+    async def anime_data(self, turn: int) -> dict:
+        kind = "ANIME" if turn % 2 == 0 else "MANGA"  # anime and manga take turns
 
         async def fetch():
-            idx = pick_of_day(list(range(600)), d, f"anilist-{kind}")
+            idx = pick_of_turn(list(range(600)), turn // 2, f"anilist-{kind}")
             query = """query ($page:Int,$type:MediaType){ Page(page:$page, perPage:50){ media(type:$type,
               sort:POPULARITY_DESC, isAdult:false, genre_not_in:["Ecchi","Hentai"]){ id title{romaji english}
               format episodes chapters volumes status startDate{year} source genres averageScore popularity
@@ -501,11 +526,11 @@ class Features:
                     "studio": ((m.get("studios") or {}).get("nodes") or [{}])[0].get("name", ""), "maker": maker,
                     "source": SOURCE_WORDS.get(m.get("source") or "", ""), "genres": m.get("genres") or [],
                     "tags": tags, "score": m.get("averageScore"), "status": m.get("status"), "facts": facts}
-        return await self._cached(f"anime2:{d}", 86400, fetch, disk=True)
+        return await self._cached(f"anime3:{turn}", 2 * 86400, fetch, disk=True)
 
-    async def anime(self, P, when: datetime, part: int, ctx: dict) -> list[str]:
+    async def anime(self, P, when: datetime, part: int, ctx: dict, turn: int | None = None) -> list[str]:
         """A guessing game first (three clues, vague to revealing), then the whole story."""
-        x = await self.anime_data(when.date())
+        x = await self.anime_data(day_number(when.date()) if turn is None else turn)
         kw = "anime" if x["kind"] == "ANIME" else "manga"
         a = {**ctx, "title": x["title"], "kind": kw, "format": x["format"], "year": speech.year(x["year"]) if x["year"] else "",
              "genres": _and([g.lower() for g in x["genres"][:3]])}
@@ -580,20 +605,20 @@ class Features:
             return titles
         return await self._cached(f"pop:{key}", 7 * 86400, fetch, disk=True)
 
-    async def pop_data(self, d: date) -> dict:
-        cat = POP_CATEGORIES[day_number(d) % len(POP_CATEGORIES)]
+    async def pop_data(self, turn: int) -> dict:
+        cat = POP_CATEGORIES[turn % len(POP_CATEGORIES)]
 
         async def fetch():
-            title = pick_of_day(await self.pop_list(cat), d, f"pop-{cat[0]}")
+            title = pick_of_turn(await self.pop_list(cat), turn // len(POP_CATEGORIES), f"pop-{cat[0]}")
             art = await self.wiki_article(title)
             lead = first_sentences(unbracket(art["lead"]), 4, 620)
             return {"category": cat[1], "title": re.sub(r"\s*\(.*\)$", "", art["title"]),
                     "summary": lead, "facts": self.curiosities(art, 7)}
-        return await self._cached(f"popday2:{d}", 86400, fetch, disk=True)
+        return await self._cached(f"pop3:{turn}", 2 * 86400, fetch, disk=True)
 
-    async def popculture(self, P, when: datetime, part: int, ctx: dict) -> list[str]:
+    async def popculture(self, P, when: datetime, part: int, ctx: dict, turn: int | None = None) -> list[str]:
         """A guessing game first (three clues, vague to revealing), then the whole story."""
-        x = await self.pop_data(when.date())
+        x = await self.pop_data(day_number(when.date()) if turn is None else turn)
         a = {**ctx, "title": x["title"], "category": x["category"]}
         hide = [x["title"]]
         it = "this " + re.sub(r"^an? ", "", x["category"])
@@ -662,19 +687,20 @@ class Features:
             return members
         return await self._cached("holo:members", 7 * 86400, fetch, disk=True)
 
-    async def holo(self, P, when: datetime, part: int, ctx: dict, item: dict) -> list[str]:
+    async def holo(self, P, when: datetime, part: int, ctx: dict, item: dict, turn: int | None = None) -> list[str]:
         """A guessing game first (three clues, vague to revealing), then the whole story."""
         members = await self.holo_members()
         if not members:
             return []
         today = f"{when.day} {when.strftime('%B')}"
         born_today = [m["name"] for m in members if m["birthday"].strip().lower() == today.lower()]
-        m = pick_of_day(members, when.date(), "holomem")
+        turn = day_number(when.date()) if turn is None else turn
+        m = pick_of_turn(members, turn, "holomem")
         a = {**ctx, "name": m["name"]}
         good = lambda xs: [x for x in xs if x and readable(x, 300)]  # noqa: E731
         hide = [m["name"]]
         trivia = good(m["trivia"])
-        random.Random(f"trivia-{when.date()}").shuffle(trivia)
+        random.Random(f"trivia-{turn}").shuffle(trivia)
         # ---- the clues
         weak, middle, strong = [], [], []
         if m["debut"]:
@@ -946,6 +972,74 @@ class Features:
             out.append(P.pick("song_corner_noinfo", **a))
         out.append(P.pick("song_corner_listen", **a))
         return [x[:1].upper() + x[1:] if x and not x.startswith("[[") else x for x in out]
+
+    # ---- Riddle corner ----------------------------------------------------
+    @property
+    def riddle_bank(self):
+        if getattr(self, "_riddle_bank", None) is None:
+            from .riddlebank import RiddleBank
+            self._riddle_bank = RiddleBank(self.data_dir)
+        return self._riddle_bank
+
+    def riddles(self) -> list[dict]:
+        """The hand-written riddles, your own (config/riddles.yaml) and the big downloaded bank."""
+        import hashlib
+        from .riddles import RIDDLES
+        items = [dict(x, src="builtin") for x in RIDDLES]
+        extra = (self.cfg.data.get("riddle") or {}).get("extra_file") or ""
+        if extra and os.path.exists(extra):
+            try:
+                import yaml
+                more = yaml.safe_load(open(extra, encoding="utf-8")) or []
+                items += [{"q": str(x["q"]), "a": str(x["a"]), "alt": [str(y) for y in x.get("alt") or []],
+                           "why": str(x.get("why") or ""), "src": "yours"} for x in more if x.get("q") and x.get("a")]
+            except Exception as e:
+                log.warning("riddles in %s: %s", extra, e)
+        items = [dict(x, id=hashlib.sha1(x["q"].encode()).hexdigest()[:10]) for x in items]
+        ids = {x["id"] for x in items}
+        return items + [x for x in self.riddle_bank.bank() if x["id"] not in ids]
+
+    async def refresh_riddles(self, force: bool = False) -> str:
+        """Build the big riddle bank (in the background, at most an attempt an hour)."""
+        if not force and time.time() - getattr(self, "_riddle_try", 0) < 3600:
+            return ""
+        self._riddle_try = time.time()
+        from .riddles import RIDDLES
+        return await self.riddle_bank.refresh([dict(x, src="builtin") for x in RIDDLES], force=force)
+
+    def riddle_by_id(self, rid: str) -> dict | None:
+        return next((x for x in self.riddles() if x["id"] == rid), None)
+
+    def riddle_ask(self, P, when: datetime, turn: int, ctx: dict, after_minutes: int, discord: bool) -> list[str]:
+        """The riddle, said twice; the answer comes about an hour later. Never one asked before."""
+        r = self.riddle_bank.pick(self.riddles())
+        self.riddle_bank.mark(r["id"])
+        a = {**ctx, "riddle": r["q"], "minutes": speech.duration(after_minutes),
+             "at": (lambda t: speech.clock(t.hour, t.minute))(when + timedelta(minutes=after_minutes + 2))}
+        out = [P.pick("riddle_title", **a), P.pick("riddle_intro", **a), r["q"], P.pick("riddle_repeat", **a),
+               P.pick("riddle_later", **a)]
+        if discord:
+            out.append(P.pick("riddle_discord", **a))
+        self.quiz = {"corner": "riddle-ask", "answers": [r["a"]] + list(r.get("alt") or []), "answer": r["a"],
+                     "riddle": r["id"], "question": r["q"], "clues": [out[2]], "reveal": out[2]}
+        return out
+
+    def riddle_answer(self, P, rid: str, ago_minutes: int, ctx: dict) -> list[str]:
+        """The riddle again, a moment to think, then the answer and why."""
+        r = self.riddle_by_id(rid)
+        if not r:
+            return []
+        answer = r["a"][:1].upper() + r["a"][1:]
+        a = {**ctx, "riddle": r["q"], "ago": speech.duration(max(1, ago_minutes)), "answer": r["a"],
+             "Answer": answer}
+        out = [P.pick("riddle_answer_title", **a), P.pick("riddle_back", **a), r["q"],
+               P.pick("riddle_think", **a), P.pick("riddle_reveal", **a)]
+        if r.get("why"):
+            out.append(r["why"])
+        out.append(P.pick("riddle_close", **a))
+        self.quiz = {"corner": "riddle", "answers": [r["a"]] + list(r.get("alt") or []), "answer": r["a"], "riddle": r["id"],
+                     "question": r["q"], "clues": [out[2]], "reveal": out[4]}
+        return out
 
     # ---- Horror corner ----------------------------------------------------
     # Stories from the Creepypasta Wiki (creepypasta.fandom.com): the user stories are CC BY-SA, so they

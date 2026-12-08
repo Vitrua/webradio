@@ -13,6 +13,16 @@ from .phrases import DEFAULT_PHRASES
 from .speech import Phrases
 
 
+def _weather_topics(code: int, temp: float, units: dict) -> list[str]:
+    """Which weather jokes fit: the sky (rain, snow, sun...) and how cold or hot it is."""
+    c = int(code)
+    sky = ("sun" if c <= 1 else "cloud" if c <= 3 else "fog" if c in (45, 48) else "rain" if 51 <= c <= 67 or 80 <= c <= 82
+           else "snow" if 71 <= c <= 77 or c in (85, 86) else "storm" if c >= 95 else "")
+    t = temp if units.get("temperature") != "fahrenheit" else (temp - 32) * 5 / 9
+    feel = "cold" if t <= 3 else "hot" if t >= 28 else ""
+    return [x for x in (sky, feel) if x]
+
+
 def _cond(code) -> str:
     return WMO.get(int(code or 0), "mixed conditions")
 
@@ -70,6 +80,7 @@ class SegmentWriter:
         used_keys: list[str] = []
         self._used = used_keys  # so one segment never reads the same story in two blocks
         self._used_titles: list[str] = []
+        self._quips = 0
         content = 0  # blocks with real content (not just greetings)
         has_coming_up = any(i["type"] == "coming_up" for i in rule["_items"])
         news_left = sum(1 for i in rule["_items"] if i["type"] == "news")
@@ -79,7 +90,9 @@ class SegmentWriter:
                 continue
             try:
                 if kind == "greeting":
-                    paragraphs.append(P.pick("greeting", **ctx))
+                    line = P.pick("greeting", **ctx)
+                    q = self._quip(P, f"{ctx['part']}_{ctx['weekday'].lower()}", ctx["weekday"].lower(), ctx["part"], **ctx)
+                    paragraphs.append(f"{line} {q}".strip())
                 elif kind == "time":
                     paragraphs.append(P.pick("time", **ctx))
                 elif kind == "station_id":
@@ -104,11 +117,17 @@ class SegmentWriter:
                         lines = self.sports.today_lines(P, when)
                         if lines:
                             paragraphs += [P.pick("sport_matches_intro", **ctx)] + lines
+                            q = self._quip(P, "sport", **ctx)
+                            if q:
+                                paragraphs.append(q)
                             content += 1
                 elif kind == "back_announce":
                     if prev_song:
                         line = P.pick("back_announce", title=self._title(prev_song),
                                       artist=self._artist(prev_song), **ctx)
+                        q = self._quip(P, "music", **ctx) if random.random() < 0.5 else ""
+                        if q:
+                            line += " " + q
                         if next_song and not has_coming_up and random.random() < item.get("up_next_chance", 0.5):
                             line += " " + P.pick("up_next", title=self._title(next_song),
                                                  artist=self._artist(next_song), **ctx)
@@ -126,26 +145,54 @@ class SegmentWriter:
                         paragraphs.append(line)
                 elif kind in ("pokemon_of_day", "anime_of_day", "popculture", "holo"):
                     if self.features:
-                        from .formats import airing
+                        from .formats import airing, turn_of
                         part = int(item["part"]) if "part" in item else airing(rule, when)
+                        turn = turn_of(rule, when)  # every airing its own Pokémon, anime, ...
                         if kind == "holo":
-                            lines = await self.features.holo(P, when, part, ctx, item)
+                            lines = await self.features.holo(P, when, part, ctx, item, turn=turn)
                         else:
                             fn = {"pokemon_of_day": self.features.pokemon, "anime_of_day": self.features.anime,
                                   "popculture": self.features.popculture}[kind]
-                            lines = await fn(P, when, part, ctx)
+                            lines = await fn(P, when, part, ctx, turn=turn)
                         quiz = self._place_quiz(quiz, len(paragraphs), lines)
+                        lines = self._quip_after_reveal(P, lines, ctx, {
+                            "pokemon_of_day": ["pokemon"], "anime_of_day": ["anime"], "popculture": ["pop"],
+                            "holo": ["holo"]}[kind])
                         paragraphs += lines
                         content += bool(lines)
                 elif kind == "song_story":
                     if self.features and next_song:
                         lines = await self.features.song_story(P, next_song, ctx)
                         quiz = self._place_quiz(quiz, len(paragraphs), lines)
+                        lines = self._quip_after_reveal(P, lines, ctx, ["song", "music"])
+                        paragraphs += lines
+                        content += bool(lines)
+                elif kind == "riddle":
+                    if self.features:
+                        from .formats import turn_of
+                        rc = self.cfg.data.get("riddle") or {}
+                        dc = self.cfg.data.get("discord") or {}
+                        lines = self.features.riddle_ask(P, when, turn_of(rule, when), ctx,
+                                                         int(rc.get("answer_after_minutes", 60)),
+                                                         bool(dc.get("enabled")) and (dc.get("quiz") or {}).get("enabled", True))
+                        quiz = self._place_quiz(quiz, len(paragraphs), lines)
+                        paragraphs += lines
+                        content += bool(lines)
+                elif kind == "riddle_answer":
+                    if self.features:
+                        lines = self.features.riddle_answer(P, item["riddle"], int(item.get("ago", 60)), ctx)
+                        quiz = self._place_quiz(quiz, len(paragraphs), lines)
+                        q = self._quip(P, "riddle", **ctx) if lines else ""
+                        if q:
+                            lines = lines[:-1] + [q] + lines[-1:]  # a groan before the goodbye
                         paragraphs += lines
                         content += bool(lines)
                 elif kind == "horror":
                     if self.features:
                         lines = await self.features.horror(P, when, rule, ctx)
+                        q = self._quip(P, "horror", **ctx) if lines else ""
+                        if q:
+                            lines = lines + [q]
                         paragraphs += lines
                         content += bool(lines)
                 elif kind in ("kugo", "kugo_arrival"):
@@ -153,6 +200,9 @@ class SegmentWriter:
                         memory = self.state.setdefault("kugo", {})
                         lines = (await self.kugo.compose(P, when, item, ctx, memory) if kind == "kugo"
                                  else await self.kugo.arrival(P, when, ctx, memory))
+                        q = self._quip(P, "kugo", **ctx) if lines else ""
+                        if q:
+                            lines = lines + [q]
                         paragraphs += lines
                         content += bool(lines)
                 elif kind == "calendar":
@@ -165,6 +215,9 @@ class SegmentWriter:
                     content += bool(lines)
                 elif kind == "coming_up":
                     line = self._coming_up(P, item, ctx, upcoming or [], next_segment)
+                    q = self._quip(P, "music", **ctx) if line and random.random() < 0.4 else ""
+                    if q:
+                        line = f"{q} {line}"
                     if line:
                         paragraphs.append(line)
                         content += 1
@@ -191,9 +244,37 @@ class SegmentWriter:
             self.quiz = quiz if quiz["clue_par"] else None
         return paragraphs, used_keys
 
+    def _quip(self, P: Phrases, *topics: str, **args) -> str:
+        """Sometimes, a pun or a little joke about the topic (the first pool that exists). Never more
+        than voice.max_quips in one segment, and never after the news."""
+        v = self.cfg["voice"]
+        if self._quips >= int(v.get("max_quips", 2)) or random.random() > float(v.get("wit", 0.5)):
+            return ""
+        pools = [t for t in topics if t and f"quip_{t}" in P.table]
+        random.shuffle(pools)
+        for t in pools:
+            line = P.pick(f"quip_{t}", **args)
+            if line:
+                self._quips += 1
+                return line
+        return ""
+
+    def _quip_after_reveal(self, P: Phrases, lines: list[str], ctx: dict, topics: list[str]) -> list[str]:
+        """A pun right after a corner's big reveal (Pokémon by type: electric ones get shocking puns)."""
+        q = getattr(self, "_last_quiz", None) or {}
+        reveal = q.get("reveal")
+        types = [f"pkm_{t}" for t in q.get("types", [])]
+        name = q.get("answer", "")
+        line = self._quip(P, *(random.sample(types, len(types)) + topics), name=name, **ctx)
+        if not line:
+            return lines
+        i = lines.index(reveal) + 1 if reveal in lines else max(1, len(lines) // 2)
+        return lines[:i] + [line] + lines[i:]
+
     def _place_quiz(self, quiz: dict | None, base: int, lines: list[str]) -> dict | None:
         """Where the corner's guessing game sits among the segment's paragraphs."""
         q = self.features.quiz if self.features else None
+        self._last_quiz = q
         if quiz or not q or q.get("reveal") not in lines:
             return quiz
         self.features.quiz = None
@@ -415,6 +496,7 @@ class SegmentWriter:
         wind_unit = "miles per hour" if units.get("wind") == "mph" else "kilometers per hour"
         windy = 40 if units.get("wind") != "mph" else 25
         evening = when.hour >= 17
+        joked = False
         out = [P.pick("weather_intro")]
         for city in self._cities(item):
             w = await self.sources.weather(city, units)
@@ -437,6 +519,11 @@ class SegmentWriter:
             pop = (daily.get("precipitation_probability_max") or [None, None])[day]
             if pop is not None and pop >= 30:
                 lines.append(P.pick("weather_rain", pop=speech.num(round(pop))))
+            if not joked:  # one weather joke at most, about the sky right now
+                q = self._quip(P, *_weather_topics(cur["weather_code"], temp, units), city=w["city"])
+                if q:
+                    lines.append(q)
+                    joked = True
             out.append(" ".join(lines))
         return out
 
