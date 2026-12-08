@@ -77,7 +77,7 @@ It works like ErsatzTV does for TV. The schedule always runs on the wall clock, 
 
 5. **Add the service:** copy the `radio:` block from `docker-compose.radio.yml` into your main compose file.
    - `traefik-public-music` must be the network your **Navidrome** container is on, so that `http://navidrome:4533` resolves. If Navidrome's service name or port is different, change `navidrome.url` in `config/radio.yaml`.
-   - The CPU limit (2 of the N100's 4 cores) keeps voice rendering from slowing Jellyfin or Navidrome down.
+   - The CPU limit (`cpus`, out of the N100's 4 cores) keeps voice rendering from slowing Jellyfin or Navidrome down. The voice uses the limit rounded up as threads (1.5 → 2), or `voice.threads` if you set it.
 
 6. **Start it:**
    ```bash
@@ -182,7 +182,7 @@ The anime, games, Pokémon and hololive headlines are read in the news blocks: t
 | State | CPU | RAM |
 |---|---|---|
 | nobody listening | ~0 (a timeline check every 15 s) | ~80 MB |
-| rendering a segment | 1–2 cores for roughly 0.6 × the segment's length (a 60 s news read takes ~35 s) | +~750 MB, freed 2 min later |
+| rendering a segment | 1–2 cores for roughly 0.6 × the segment's length (a 60 s news read takes ~35 s) | +~750 MB, kept for an hour (`voice.keep_loaded_seconds`) so it isn't reloaded for every segment |
 | streaming | one ffmpeg decoder + one MP3 encoder, a few % of one core | ~100 MB |
 
 Live football flashes are only produced while someone is listening. Back-announcements are also skipped while nobody is listening (`when_idle: skip`). Scheduled segments are always rendered, so they're on time when you tune in.
@@ -193,6 +193,7 @@ Live football flashes are only produced while someone is listening. Back-announc
 - **A team's match isn't followed:** `check` lists the ESPN leagues it can reach and the matches it found for today and tomorrow. A league marked NOT AVAILABLE has a wrong code. To find the right one, open `https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard` and look at the league of a match in that competition.
 - **A feed reads nothing:** `check` lists items per feed. Some sites block unknown clients, so swap in another feed.
 - **The voice is quieter or louder than the music:** change `voice.loudness` (−11 is louder, −15 is quieter). Songs are all brought to `voice.music_loudness`.
+- **voice: SLOW in `check`, or a corner starting late:** look at the `cpu:` line under it. A high machine load means other containers are busy too; a high "held back" share means the radio needs a bigger `cpus`. On the server, `nproc` shows the cores, `docker stats` shows each container's live CPU (100% = one core), and `htop` or `uptime` show the whole machine.
 - **Starting over:** stop the container and delete `data/state.json`.
 
 ## Code map

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 import subprocess
 import tempfile
@@ -57,6 +58,7 @@ class TTS:
         self._lock = threading.Lock()
         self._last_used = 0.0
         self._paths = ("", "")
+        self.threads = 0  # 0 = from the container's CPU limit
 
     def _load(self, model: str, voices: str):
         if self._kokoro is None or self._paths != (model, voices):
@@ -66,7 +68,7 @@ class TTS:
             t = time.time()
             # as many threads as the CPUs this container may use, and no busy-waiting: with a CPU limit
             # (docker "cpus"), more threads than that fight for the same slice and speech gets much slower
-            threads = cpu_budget()
+            threads = self.threads or cpu_budget()
             so = rt.SessionOptions()
             so.intra_op_num_threads = threads
             so.inter_op_num_threads = 1
@@ -216,22 +218,27 @@ class TTS:
 STING_LOUDNESS = -16.0  # the jingles stay where they are when the voice is made louder or softer
 
 
-def cpu_budget() -> int:
-    """How many CPUs this process may really use: the container's CPU limit if there is one."""
-    n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-    try:  # cgroup v2: "max 100000" or "100000 100000"
+def cpu_limit() -> float:
+    """How much CPU this process may really use: the container's CPU limit if there is one (e.g. 1.5)."""
+    n = float(len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1))
+    try:  # cgroup v2: "max 100000" or "150000 100000"
         quota, period = open("/sys/fs/cgroup/cpu.max").read().split()[:2]
         if quota != "max":
-            n = min(n, max(1, int(int(quota) / int(period))))
+            n = min(n, int(quota) / int(period))
     except (OSError, ValueError):
         try:  # cgroup v1
             quota = int(open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read())
             period = int(open("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read())
             if quota > 0:
-                n = min(n, max(1, quota // period))
+                n = min(n, quota / period)
         except (OSError, ValueError):
             pass
-    return max(1, n)
+    return max(0.1, n)
+
+
+def cpu_budget() -> int:
+    """Threads for the voice: the CPU limit rounded UP (1.5 CPUs -> 2 threads, so the half CPU is used too)."""
+    return max(1, math.ceil(cpu_limit() - 0.01))
 
 
 def _master(voice_wav: str, out_path: str, vcfg: dict, jingles: dict, voice_seconds: float) -> None:

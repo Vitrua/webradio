@@ -31,7 +31,9 @@ voice:
   loudness: -12.5              # LUFS of the voice; higher = louder voice (max about -11)
   music_loudness: -16          # every song is measured and played at this loudness, so the voice sits above it
   music_max_boost: 6           # dB: how much a quiet recording may be raised at most
-  keep_loaded_seconds: 120     # free the voice model's memory after this much idle time
+  keep_loaded_seconds: 3600    # free the voice model's memory (~0.5 GB) after this much idle time;
+                               # reloading it costs CPU, so keep it loaded while the radio is busy
+  threads: 0                   # 0 = from the container's 'cpus' (1.5 -> 2 threads)
 
 units:
   temperature: celsius         # or fahrenheit

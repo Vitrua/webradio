@@ -43,6 +43,7 @@ async def run() -> None:
     nav = Navidrome(cfg["navidrome"])
     sources = Sources()
     tts = TTS(os.path.join(data_dir, "tts-cache"))
+    tts.threads = int(cfg["voice"].get("threads") or 0)
     planner = Planner(cfg, nav, sources, tts, data_dir)
     broadcaster = Broadcaster(planner, cfg)
     sports = Sports(cfg, planner, lambda: bool(broadcaster.listeners))
@@ -234,28 +235,57 @@ async def _check() -> None:
     await sources.close()
 
 
+def _cpu_report() -> str:
+    """How busy the whole machine is, and whether this container hits its CPU limit."""
+    parts = []
+    try:
+        load = open("/proc/loadavg").read().split()[:3]
+        cores = os.cpu_count() or 1
+        parts.append(f"machine load {load[0]} / {load[1]} / {load[2]} (1/5/15 min) on {cores} cores")
+    except OSError:
+        pass
+    try:
+        stat = dict(line.split() for line in open("/sys/fs/cgroup/cpu.stat"))
+        periods, throttled = int(stat.get("nr_periods", 0)), int(stat.get("nr_throttled", 0))
+        if periods:
+            parts.append(f"radio held back by its CPU limit in {100 * throttled / periods:.0f}% of moments since start")
+    except (OSError, ValueError):
+        pass
+    return "cpu: " + ("; ".join(parts) if parts else "no figures available")
+
+
 async def _check_more(cfg, nav, sources, data_dir, kinds) -> None:
     """The newer parts: voice, song levels, song corner, horror corner, countdown, Discord, jingles."""
     import time as _t
     from .levels import Levels
-    from .tts import cpu_budget
-    # the voice: how fast it speaks on this machine (it must be faster than real time)
+    from .tts import cpu_budget, cpu_limit
+    # the voice: how fast it speaks on this machine. Segments are spoken while songs play, up to
+    # 'lookahead_minutes' before they air, so it may be a bit slower than real time, but not much.
     try:
         tts = TTS()
+        tts.threads = int(cfg["voice"].get("threads") or 0)
         vcfg = dict(cfg["voice"])
         ensure = _t.time()
         k = await asyncio.to_thread(tts._load, vcfg["model"], vcfg["voices"])
         loaded = _t.time() - ensure
-        text = "Coming up on the radio: a song from the eighties, then the weather for Lugano and Zurich."
+        await asyncio.to_thread(k.create, "Hello.", voice=vcfg["voice"])  # the first run is always slow
+        text = ("Coming up on the radio: a song from the eighties, then the weather for Lugano and Zurich. "
+                "Stay with us, there is a lot more music on the way.")
         t0 = _t.time()
         samples, sr = await asyncio.to_thread(k.create, text, voice=vcfg["voice"])
         took, length = _t.time() - t0, len(samples) / sr
         speed = took / length
-        verdict = "OK" if speed < 0.9 else "SLOW (give the container more CPUs: 'cpus' in the compose file)"
+        if speed < 0.9:
+            verdict = "OK"
+        elif speed < 1.6:
+            verdict = "OK but tight (long corners are spoken while the songs before them play)"
+        else:
+            verdict = "SLOW (give the container more CPUs: 'cpus' in the compose file)"
         print(f"voice: {verdict}, {length:.1f}s of speech in {took:.1f}s (x{speed:.2f} real time), "
-              f"{cpu_budget()} CPU thread(s), model loaded in {loaded:.1f}s")
+              f"CPU limit {cpu_limit():g} -> {tts.threads or cpu_budget()} thread(s), model loaded in {loaded:.1f}s")
     except Exception as e:
         print(f"voice: ERROR {e}")
+    print(_cpu_report())
     # song levels and the song corner, on a few songs of the library
     try:
         lib = await nav.library()
@@ -366,7 +396,9 @@ async def preview(name: str) -> None:
     cfg_path, data_dir = _paths()
     cfg = Config(cfg_path)
     sources = Sources()
-    planner = Planner(cfg, Navidrome(cfg["navidrome"]), sources, TTS(os.path.join(data_dir, "tts-cache")), data_dir)
+    ptts = TTS(os.path.join(data_dir, "tts-cache"))
+    ptts.threads = int(cfg["voice"].get("threads") or 0)
+    planner = Planner(cfg, Navidrome(cfg["navidrome"]), sources, ptts, data_dir)
     planner.save = lambda: None  # don't touch the live state
     path, text = await planner.preview(name)
     out = os.path.join(data_dir, "preview.wav")
