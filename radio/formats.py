@@ -380,29 +380,64 @@ class Features:
             return []
 
     async def pokemon(self, P, when: datetime, part: int, ctx: dict) -> list[str]:
-        """The whole story every time: who it is, size and abilities, evolutions, the Pokédex, curiosities."""
+        """A guessing game first (three clues, vague to revealing), then the whole story."""
         p = await self.pokemon_data(when.date())
         a = {**ctx, "name": p["name"], "number": _num(p["number"]), "genus": p["genus"] or "Pokémon",
              "types": _and([t.title() for t in p["types"]]), "region": p["region"]}
         a["a_types"] = ("an " if a["types"][:1] in "AEIOU" else "a ") + a["types"]
-        entries = p["entries"] or []
-        out = [P.pick("pokemon_title", **a), P.pick("pokemon_intro" if p["region"] else "pokemon_intro_short", **a)]
+        entries = list(p["entries"] or [])
+        hide = [p["name"], p.get("japanese") or ""]
+        size = {"height": _measure(p["height"], "metre"), "weight": _measure(p["weight"], "kilogram")}
+        # ---- the clues
+        used: set[str] = set()
+        c1 = P.pick("clue_pkm_type" if p["region"] else "clue_pkm_type_noregion", **a)
+        middle = [("size", lambda: P.pick("clue_pkm_size", **size, **a))]
+        if p["abilities"]:
+            middle.append(("abilities", lambda: P.pick("clue_pkm_ability", abilities=_and(p["abilities"]), **a)))
+        if p["habitat"]:
+            middle.append(("habitat", lambda: P.pick("clue_pkm_habitat", habitat=p["habitat"], **a)))
+        masked = [m for m in (_mask(e.rstrip("."), hide, "this Pokémon") for e in entries[:3]) if m]
+        if masked:
+            middle.append(("entry", lambda: _clue(P, "clue_pkm_entry", "entry", masked[0], a)))
+        k2, f2 = random.choice(middle)
+        used.add(k2)
+        strong = []
+        if p["genus"]:
+            strong.append(("genus", lambda: P.pick("clue_pkm_genus", **a)))
+        if p["prev"]:
+            strong.append(("prev", lambda: P.pick("clue_pkm_prev", prev=p["prev"], **a)))
+        if p["next"]:
+            strong.append(("next", lambda: P.pick("clue_pkm_next", next=_or(p["next"]), **a)))
+        if masked and "entry" not in used:
+            strong.append(("entry", lambda: _clue(P, "clue_pkm_entry", "entry", masked[0], a)))
+        clues = [c1, f2()]
+        if strong:
+            k3, f3 = random.choice(strong)
+            used.add(k3)
+            clues.append(f3())
+        if "entry" in used:  # don't read the same Pokédex entry twice
+            entries = [e for e in entries if _mask(e.rstrip("."), hide, "this Pokémon") != masked[0]] or entries
+        out = [P.pick("pokemon_title", **a)] + _quiz(P, "pokemon", clues, a)
+        # ---- the story
+        out.append(P.pick("pokemon_intro" if p["region"] else "pokemon_intro_short", **a))
         if p["legendary"] or p["mythical"]:
             out.append(P.pick("pokemon_mythical" if p["mythical"] else "pokemon_legendary", **a))
         if entries:
             out.append(P.pick("pokemon_entry", entry=entries[0].rstrip("."), **a))
-        out.append(P.pick("pokemon_size", height=_measure(p["height"], "metre"),
-                          weight=_measure(p["weight"], "kilogram"), **a))
-        if p["abilities"]:
+        if "size" not in used:
+            out.append(P.pick("pokemon_size", **size, **a))
+        if p["abilities"] and "abilities" not in used:
             line = P.pick("pokemon_abilities", abilities=_and(p["abilities"]), **a)
             if p["hidden"]:
                 line += " " + P.pick("pokemon_hidden", hidden=_and(p["hidden"]), **a)
             out.append(line)
-        if p["habitat"]:
+        elif p["hidden"]:
+            out.append(P.pick("pokemon_hidden", hidden=_and(p["hidden"]), **a))
+        if p["habitat"] and "habitat" not in used:
             out.append(P.pick("pokemon_habitat", habitat=p["habitat"], **a))
-        if p["prev"]:
+        if p["prev"] and "prev" not in used:
             out.append(P.pick("pokemon_evolves_from", prev=p["prev"], **a))
-        if p["next"]:
+        if p["next"] and "next" not in used:
             out.append(P.pick("pokemon_evolves_into", next=_or(p["next"]), **a))
         if not p["prev"] and not p["next"]:
             out.append(P.pick("pokemon_no_evolution", **a))
@@ -413,7 +448,6 @@ class Features:
         if p["japanese"] and p["japanese"].lower() != p["name"].lower() and p["japanese"].isascii():
             out.append(P.pick("pokemon_japanese", japanese=p["japanese"], **a))
         facts = p.get("facts") or []
-        # more Pokédex entries, more of them when Wikipedia has little to say
         for e in entries[1:1 + max(1, 4 - len(facts))]:
             out.append(P.pick("pokemon_entry_more", entry=e.rstrip("."), **a))
         out += _facts(P, facts, "pokemon_curiosity", a)
@@ -460,29 +494,65 @@ class Features:
         return await self._cached(f"anime2:{d}", 86400, fetch, disk=True)
 
     async def anime(self, P, when: datetime, part: int, ctx: dict) -> list[str]:
-        """The whole story every time: what it is, a spoiler-free synopsis, who made it, curiosities."""
+        """A guessing game first (three clues, vague to revealing), then the whole story."""
         x = await self.anime_data(when.date())
         kw = "anime" if x["kind"] == "ANIME" else "manga"
         a = {**ctx, "title": x["title"], "kind": kw, "format": x["format"], "year": speech.year(x["year"]) if x["year"] else "",
              "genres": _and([g.lower() for g in x["genres"][:3]])}
-        out = [P.pick(f"{kw}_title", **a), P.pick("anime_intro" if x["year"] else "anime_intro_short", **a)]
-        if x["synopsis"]:
-            out.append(P.pick("anime_synopsis", synopsis=x["synopsis"].rstrip("."), **a))
+        a["a_format"] = ("an " if a["format"][:1].lower() in "aeiou" else "a ") + a["format"]
+        hide = [x["title"]]
+        it = "this manga" if kw == "manga" else "this show"
+        facts = list(x["facts"])
+        used: set[str] = set()
+        # ---- the clues
+        c1 = P.pick("clue_anime_basic" if x["year"] and x["genres"] else "clue_anime_basic_short", **a)
+        middle = []
+        if x["tags"]:
+            middle.append(("tags", lambda: P.pick("clue_anime_tags", tags=_and([t.lower() for t in x["tags"]]), **a)))
         if kw == "anime" and x["studio"]:
             count = f"{_num(x['episodes'])} episodes" if x["episodes"] and x["episodes"] > 1 else ""
+            middle.append(("studio", lambda: P.pick("clue_anime_studio_eps" if count else "clue_anime_studio",
+                                                    studio=x["studio"], episodes=count, **a)))
+        if x["score"]:
+            middle.append(("score", lambda: P.pick("clue_anime_score", score=_num(x["score"]), **a)))
+        mfacts = [(f, m) for f, m in ((f, _mask(f.rstrip("."), hide, it)) for f in facts) if m]
+        if mfacts:
+            middle.append(("fact", lambda: _clue(P, "clue_fact", "fact", mfacts[0][1], a)))
+        strong = []
+        syn = _mask(first_sentences(x["synopsis"] or "", 1, 260).rstrip("."), hide, it) if x["synopsis"] else None
+        if syn:
+            strong.append(("synopsis", lambda: _clue(P, "clue_anime_synopsis", "synopsis", syn, a)))
+        if kw == "manga" and x["maker"]:
+            strong.append(("maker", lambda: P.pick("clue_manga_author", author=x["maker"], **a)))
+        clues = [c1]
+        if middle:
+            k2, f2 = random.choice(middle)
+            used.add(k2)
+            clues.append(f2())
+        pool = [s_ for s_ in strong if s_[0] not in used] or [m for m in middle if m[0] not in used]
+        if pool:
+            k3, f3 = random.choice(pool)
+            used.add(k3)
+            clues.append(f3())
+        if "fact" in used:
+            facts = [f for f in facts if f != mfacts[0][0]]
+        out = [P.pick(f"{kw}_title", **a)] + _quiz(P, "anime", clues, a)
+        # ---- the story
+        out.append(P.pick("anime_intro" if x["year"] else "anime_intro_short", **a))
+        if x["synopsis"]:
+            out.append(P.pick("anime_synopsis", synopsis=x["synopsis"].rstrip("."), **a))
+        if kw == "anime" and x["studio"] and "studio" not in used:
+            count = f"{_num(x['episodes'])} episodes" if x["episodes"] and x["episodes"] > 1 else ""
             out.append(P.pick("anime_studio" if not count else "anime_studio_eps", studio=x["studio"], episodes=count, **a))
-        elif kw == "manga" and x["maker"]:
+        elif kw == "manga" and x["maker"] and "maker" not in used:
             out.append(P.pick("manga_author", author=x["maker"], **a))
         if x["source"] and kw == "anime":
             key = "anime_original" if x["source"] == SOURCE_WORDS["ORIGINAL"] else "anime_source"
             out.append(P.pick(key, source=x["source"], **a))
-        if x["genres"]:
-            out.append(P.pick("anime_genres", **a))
-        if x["tags"]:
+        if x["tags"] and "tags" not in used:
             out.append(P.pick("anime_tags", tags=_and([t.lower() for t in x["tags"]]), **a))
-        if x["score"]:
+        if x["score"] and "score" not in used:
             out.append(P.pick("anime_score", score=_num(x["score"]), **a))
-        facts = x["facts"]
         out += _facts(P, facts, "anime_curiosity", a)
         if not facts:
             out.append(P.pick("anime_recap", **a))
@@ -519,13 +589,29 @@ class Features:
         return await self._cached(f"popday2:{d}", 86400, fetch, disk=True)
 
     async def popculture(self, P, when: datetime, part: int, ctx: dict) -> list[str]:
-        """The whole story every time: what it is, then curiosities from every part of its article."""
+        """A guessing game first (three clues, vague to revealing), then the whole story."""
         x = await self.pop_data(when.date())
         a = {**ctx, "title": x["title"], "category": x["category"]}
-        out = [P.pick("pop_title", **a), P.pick("pop_intro", **a)]
-        if x["summary"]:
-            out.append(P.pick("pop_summary", summary=x["summary"].rstrip("."), **a))
-        out += _facts(P, x["facts"], "pop_curiosity", a)
+        hide = [x["title"]]
+        it = "this " + re.sub(r"^an? ", "", x["category"])
+        facts = list(x["facts"])
+        masked = [(f, m) for f, m in ((f, _mask(f.rstrip("."), hide, it)) for f in facts) if m]
+        summary = _mask(first_sentences(x["summary"] or "", 1, 300).rstrip("."), hide, it) if x["summary"] else None
+        clues = [P.pick("clue_pop_category", **a)]
+        used = []
+        for f, m in masked[:2 if not summary else 1]:
+            clues.append(_clue(P, "clue_fact", "fact", m, a))
+            used.append(f)
+        if summary:
+            clues.append(_clue(P, "clue_pop_summary", "summary", summary, a))
+        out = [P.pick("pop_title", **a)] + _quiz(P, "pop", clues, a)
+        out.append(P.pick("pop_intro", **a))
+        rest = x["summary"] or ""
+        if summary:  # its first sentence was the last clue: go on from there
+            rest = " ".join(sentences(rest)[1:])
+        if rest:
+            out.append(P.pick("pop_summary", summary=rest.rstrip("."), **a))
+        out += _facts(P, [f for f in facts if f not in used], "pop_curiosity", a)
         out.append(P.pick("pop_outro" if part == 2 else "pop_close", **a))
         return out
 
@@ -572,7 +658,7 @@ class Features:
         return await self._cached("holo:members", 7 * 86400, fetch, disk=True)
 
     async def holo(self, P, when: datetime, part: int, ctx: dict, item: dict) -> list[str]:
-        """The whole story every time: who she is, her personality, trivia, what she's been up to, news."""
+        """A guessing game first (three clues, vague to revealing), then the whole story."""
         members = await self.holo_members()
         if not members:
             return []
@@ -580,23 +666,54 @@ class Features:
         born_today = [m["name"] for m in members if m["birthday"].strip().lower() == today.lower()]
         m = pick_of_day(members, when.date(), "holomem")
         a = {**ctx, "name": m["name"]}
+        good = lambda xs: [x for x in xs if x and readable(x, 300)]  # noqa: E731
+        hide = [m["name"]]
+        trivia = good(m["trivia"])
+        random.Random(f"trivia-{when.date()}").shuffle(trivia)
+        # ---- the clues
+        weak, middle, strong = [], [], []
+        if m["debut"]:
+            weak.append(("debut", lambda: P.pick("clue_holo_debut", debut=_date_words(m["debut"]), **a)))
+        if m["birthday"]:
+            weak.append(("birthday", lambda: P.pick("clue_holo_birthday", birthday=m["birthday"], **a)))
+        pers = _mask(m["personality"].rstrip("."), hide, "she") if m["personality"] and readable(m["personality"], 340) else None
+        if pers:
+            middle.append(("personality", lambda: _clue(P, "clue_holo_personality", "text", pers, a)))
+        mtriv = [(t, mm) for t, mm in ((t, _mask(t.rstrip("."), hide, "she")) for t in trivia) if mm]
+        if mtriv:
+            middle.append(("trivia", lambda: _clue(P, "clue_fact", "fact", mtriv[0][1], a)))
+        prof = _mask(m["profile"].rstrip("."), hide, "she") if m["profile"] and readable(m["profile"], 300) else None
+        if prof:
+            strong.append(("profile", lambda: _clue(P, "clue_holo_profile", "profile", prof, a)))
+        fans = re.sub(r"\s*\(.*?\)", "", m["fans"]) if m["fans"] else ""
+        if fans and _mask(fans, hide, "") == fans:
+            strong.append(("fans", lambda: P.pick("clue_holo_fans", fans=fans, **a)))
+        used: set[str] = set()
+        clues = []
+        for group in (weak or middle, middle, strong or middle):
+            options = [g for g in group if g[0] not in used]
+            if options:
+                k, f = random.choice(options)
+                used.add(k)
+                clues.append(f())
+        if "trivia" in used:
+            trivia = [t for t in trivia if t != mtriv[0][0]]
         out = [P.pick("holo_title", **a)]
         if born_today:
             out.append(P.pick("holo_birthday_today", who=_and(born_today), **a))
-        good = lambda xs: [x for x in xs if x and readable(x, 300)]  # noqa: E731
+        out += _quiz(P, "holo", clues, a) if len(clues) >= 2 else []
+        # ---- the story
         out.append(P.pick("holo_member", **a))
-        if m["profile"] and readable(m["profile"], 300):
+        if m["profile"] and readable(m["profile"], 300) and "profile" not in used:
             out.append(P.pick("holo_profile", profile=m["profile"].rstrip("."), **a))
-        if m["personality"] and readable(m["personality"], 340):
+        if m["personality"] and readable(m["personality"], 340) and "personality" not in used:
             out.append(P.pick("holo_personality", text=m["personality"].rstrip("."), **a))
-        if m["debut"]:
+        if m["debut"] and "debut" not in used:
             out.append(P.pick("holo_debut", debut=_date_words(m["debut"]), **a))
-        if m["fans"]:
+        if m["fans"] and "fans" not in used:
             out.append(P.pick("holo_fans", fans=re.sub(r"\s*\(.*?\)", "", m["fans"]), **a))
-        if m["birthday"]:
+        if m["birthday"] and "birthday" not in used:
             out.append(P.pick("holo_birthday_info", birthday=m["birthday"], **a))
-        trivia = good(m["trivia"])
-        random.Random(f"trivia-{when.date()}").shuffle(trivia)
         out += _facts(P, trivia[:4], "holo_trivia", a)
         events = good(m["events"])[-3:]
         out += [P.pick("holo_event", event=e.rstrip("."), **a) for e in events]
@@ -738,7 +855,6 @@ def horror_text(wt: str) -> dict:
         out.append(p)
     return {"author": author, "paragraphs": out}
 
-
 # ---- small speech helpers -------------------------------------------------
 def _facts(P, facts: list[str], first_key: str, a: dict) -> list[str]:
     """Curiosities in a row: the first with its corner's own lead-in, then 'and another thing...',
@@ -751,6 +867,53 @@ def _facts(P, facts: list[str], first_key: str, a: dict) -> list[str]:
         if re.search(r"(,|\bthat|\bthis:?) \x00", line):  # mid-sentence: "Plus, in 2008...", not "Plus, In 2008..."
             f = _lower_first(f)
         out.append(line.replace("\x00", f))
+    return out
+
+
+def _clue(P, key: str, field: str, value: str, a: dict) -> str:
+    """Pick a clue sentence around a piece of free text, lowercasing its first word when the text
+    lands mid-sentence ('On stream, she is...', not 'On stream, She is...')."""
+    line = P.pick(key, **{**a, field: "\x00"})
+    if re.search(r"(,|\b(?:that|where|this|like|is|are|says)) \x00", line):
+        value = _lower_first(value)
+    return line.replace("\x00", value)
+
+
+def _quiz(P, corner: str, clues: list[str], a: dict) -> list[str]:
+    """'Can you guess today's Pokémon? First clue: ... Second clue: ... Last clue: ... Got it? It's Pikachu!'"""
+    leads = ["quiz_first", "quiz_second", "quiz_last"] if len(clues) >= 3 else ["quiz_first", "quiz_last"]
+    out = [P.pick(f"quiz_intro_{corner}", **a)]
+    for lead, clue in zip(leads, clues):
+        out.append(f"{P.pick(lead)} {clue[:1].upper() + clue[1:]}")
+    out.append(P.pick("quiz_suspense", **a))
+    out.append(P.pick(f"quiz_reveal_{corner}", **a))
+    return out
+
+
+_DET = r"(?:\b(?:these|those|the|a|an|this|that)\s+)?"
+_STOP = {"the", "and", "of", "no", "to", "a", "an", "in", "on", "for", "with", "wa", "ga", "de", "la", "le", "el"}
+
+
+def _mask(text: str, names: list[str], instead: str) -> str | None:
+    """Hide a name in a clue: 'Pikachu stores electricity' -> 'This Pokémon stores electricity'.
+    With instead="" it only checks. None if the name (or a word of it) would still slip through:
+    better no clue than a spoiled one."""
+    if not text:
+        return None
+    out, tokens = text, set()
+    for name in filter(None, names):
+        tokens |= {w for w in re.findall(r"[\w'-]+", name.lower()) if len(w) >= 3 and w not in _STOP}
+        if instead:
+            out = re.sub(_DET + re.escape(name) + r"\b", instead, out, flags=re.I)
+    if instead.lower() in ("she", "he", "they"):  # a person: "Marine loves pirates" -> "She loves pirates"
+        for tok in sorted(tokens, key=len, reverse=True):
+            out = re.sub(_DET + r"\b" + re.escape(tok) + r"\b", instead, out, flags=re.I)
+        out = re.sub(r"\b(" + re.escape(instead) + r")(?:\s+" + re.escape(instead) + r")+\b", r"\1", out, flags=re.I)
+    if instead:  # sentence starts get a capital: "This Pokémon stores..."
+        out = re.sub(r"(^|[.!?]\s+)" + re.escape(instead),
+                     lambda m: m.group(1) + instead[:1].upper() + instead[1:], out, flags=re.I)
+    if any(re.search(r"\b" + re.escape(t) + r"\b", out, re.I) for t in tokens):
+        return None
     return out
 
 

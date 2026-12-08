@@ -51,6 +51,18 @@ def ordinal(n: int) -> str:
     return _TENS[t] + "-" + ordinal(o)
 
 
+def decade(y: int) -> str:
+    """1987 -> 'the eighties', 2004 -> 'the two-thousands', 2015 -> 'the twenty-tens'."""
+    d = y // 10 * 10
+    if d >= 2000:
+        return {2000: "the two-thousands", 2010: "the twenty-tens", 2020: "the twenty-twenties",
+                2030: "the twenty-thirties"}.get(d, f"the {num(d)}s")
+    names = {1900: "the nineteen hundreds", 1910: "the nineteen-tens", 1920: "the twenties", 1930: "the thirties",
+             1940: "the forties", 1950: "the fifties", 1960: "the sixties", 1970: "the seventies",
+             1980: "the eighties", 1990: "the nineties"}
+    return names.get(d, f"the {year(d)}s")
+
+
 def clock(hour: int, minute: int, style: str = "24h") -> str:
     if style == "12h":
         suffix = "a.m." if hour < 12 else "p.m."

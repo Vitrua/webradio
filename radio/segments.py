@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import random
+import re
 import time
 from datetime import datetime, timedelta
 
@@ -16,7 +17,14 @@ def _cond(code) -> str:
     return WMO.get(int(code or 0), "mixed conditions")
 
 log = logging.getLogger("radio.segments")
-ON_TIME_CHANCE = 0.4  # how often a segment that waited for the song but is still on time says so
+ON_TIME_CHANCE = 0.4
+SONGS_IN_COMMON_CHANCE = 0.6
+
+
+def _tidy(ref: str) -> str:
+    """'the great The Beatles' -> 'the great Beatles', "The Beatles's" -> "The Beatles'"."""
+    ref = re.sub(r"\b(the great|a little|the legendary) The ", r"\1 ", ref)
+    return re.sub(r"(\w)s's\b", r"\1s'", ref)  # how often "coming up" points out what the next songs share, when they share something  # how often a segment that waited for the song but is still on time says so
 
 
 
@@ -207,11 +215,17 @@ class SegmentWriter:
         return ""
 
     # ---- blocks --------------------------------------------------------
-    def _song_list(self, P: Phrases, songs: list[dict]) -> str:
-        """'Gurenge by LiSA, then Idol from YOASOBI, and finally Blinding Lights by The Weeknd'."""
+    def _song_list(self, P: Phrases, songs: list[dict], details: bool = False) -> str:
+        """'Gurenge by LiSA, then Idol from YOASOBI, and finally Blinding Lights by The Weeknd'.
+        With details, now and then a song comes with its album or its year."""
         parts = []
+        extra = 0
         for i, s in enumerate(songs):
-            name = P.pick("song_ref", title=speech.song_title(s["title"]), artist=s["artist"])
+            name = None
+            if details and extra < 2:
+                name = self._song_detail(P, s)
+                extra += bool(name)
+            name = _tidy(name or P.pick("song_ref", title=speech.song_title(s["title"]), artist=s["artist"]))
             if i == 0:
                 parts.append(name)
             elif i == len(songs) - 1 and len(songs) > 2:
@@ -219,6 +233,71 @@ class SegmentWriter:
             else:
                 parts.append(f"{P.pick('song_join')} {name}")
         return ", ".join(parts)
+
+    @staticmethod
+    def _album(s: dict) -> str:
+        album = (s.get("album") or "").strip()
+        if not album or album.lower() in (s["title"].lower(), s["artist"].lower(), "unknown album", "[unknown album]",
+                                          "single", "singles") \
+                or re.search(r"\b(single|ep)\b|^\[|unknown", album, re.I):
+            return ""
+        return speech.song_title(album)
+
+    @staticmethod
+    def _year(s: dict) -> int:
+        y = int(s.get("year") or 0)
+        return y if 1900 < y <= datetime.now().year + 1 else 0
+
+    def _song_detail(self, P: Phrases, s: dict) -> str | None:
+        """'Gurenge by LiSA, from the album Lit' or 'Idol, a 2023 hit by YOASOBI', sometimes."""
+        title, artist = speech.song_title(s["title"]), s["artist"]
+        album, year = self._album(s), self._year(s)
+        r = random.random()
+        if album and year and r < 0.07:
+            return P.pick("song_ref_year_album", title=title, artist=artist, album=album, year=speech.year(year))
+        if album and r < 0.27:
+            return P.pick("song_ref_album", title=title, artist=artist, album=album)
+        if year and 0.27 <= r < 0.47:
+            return P.pick("song_ref_year", title=title, artist=artist, year=speech.year(year))
+        return None
+
+    def _songs_in_common(self, P: Phrases, songs: list[dict]) -> str:
+        """Something the next songs share: a decade, a genre, an artist, or a trip through time."""
+        if len(songs) < 2:
+            return ""
+        years = [self._year(s) for s in songs]
+        genres = [re.split(r"[;/,|]", s.get("genre") or "")[0].strip() for s in songs]
+        artists = [s["artist"].strip().lower() for s in songs]
+        options = []
+        if all(years):
+            if len(set(years)) == 1:
+                options.append(("upnext_same_year", {"year": speech.year(years[0])}))
+            elif len({y // 10 for y in years}) == 1:
+                options.append(("upnext_same_decade", {"decade": speech.decade(years[0])}))
+            if max(years) - min(years) >= 20:
+                old = songs[years.index(min(years))]
+                options.append(("upnext_span", {"old": speech.year(min(years)), "new": speech.year(max(years)),
+                                                "old_title": speech.song_title(old["title"])}))
+            if len(songs) >= 3 and len({y // 10 for y in years}) == len(songs):
+                options.append(("upnext_decades", {"count": speech.num(len(songs))}))
+        elif any(years) and min(y for y in years if y) < 1985:
+            y = min(y for y in years if y)
+            old = songs[years.index(y)]
+            options.append(("upnext_oldie", {"year": speech.year(y), "old_title": speech.song_title(old["title"]),
+                                             "decade": speech.decade(y)}))
+        if all(genres) and len({g.lower() for g in genres}) == 1 and genres[0].lower() not in ("other", "unknown", "misc"):
+            g = genres[0]
+            g = g.lower() if g.istitle() and "-" not in g else g  # "pop", "rock", but "J-Pop", "EDM"
+            options.append(("upnext_same_genre", {"genre": g}))
+        dup = [a for a in set(artists) if artists.count(a) >= 2]
+        if dup:
+            who = songs[artists.index(dup[0])]["artist"]
+            options.append(("upnext_same_artist", {"artist": who, "count": speech.num(artists.count(dup[0]))}))
+        if not options or random.random() > SONGS_IN_COMMON_CHANCE:
+            return ""
+        key, args = random.choice(options)
+        line = P.pick(key, **args)
+        return line[:1].upper() + line[1:]
 
     # ---- your day --------------------------------------------------------
     async def _calendar(self, P: Phrases, item, when: datetime, ctx) -> list[str]:
@@ -278,9 +357,11 @@ class SegmentWriter:
                 return P.pick("coming_up_segment_first", list=self._song_list(P, songs[:2]), **args)
             before = songs[:k]
             key = "coming_up_one_then_segment" if k == 1 else "coming_up_then_segment"
-            return P.pick(key, list=self._song_list(P, before), count=speech.num(k).capitalize(), **args)
+            return P.pick(key, list=self._song_list(P, before, details=True), count=speech.num(k).capitalize(), **args)
         key = "coming_up_one" if len(songs) == 1 else "coming_up"
-        return P.pick(key, list=self._song_list(P, songs), **ctx)
+        line = P.pick(key, list=self._song_list(P, songs, details=True), **ctx)
+        common = self._songs_in_common(P, songs)
+        return f"{line} {common}" if common else line
 
 
     def _cities(self, item) -> list:

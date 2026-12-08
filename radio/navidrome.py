@@ -86,6 +86,7 @@ class Navidrome:
             "file": src,  # None -> streamed from Navidrome
             "cover": s.get("coverArt") or "",
             "created": s.get("created") or "",  # when it was added to the library
+            "genre": s.get("genre") or "",
             "year": s.get("year") or 0,
             # ReplayGain from the file's tags (OpenSubsonic), used to play every song at the same loudness
             "track_gain": (s.get("replayGain") or {}).get("trackGain"),
