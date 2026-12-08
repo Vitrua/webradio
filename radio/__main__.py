@@ -112,6 +112,24 @@ def _cleanup(planner) -> None:
 
 
 async def check() -> None:
+    import builtins
+    problems = []
+    real_print = builtins.print
+
+    def noting(*a, **k):
+        line = " ".join(str(x) for x in a)
+        if "ERROR" in line or "NOT AVAILABLE" in line or "NO ITEMS" in line or "SLOW" in line:
+            problems.append(line)
+        real_print(*a, **k)
+    builtins.print = noting
+    try:
+        await _check()
+    finally:
+        builtins.print = real_print
+    print("\n" + (f"{len(problems)} problem(s):\n  " + "\n  ".join(problems) if problems else "All good."))
+
+
+async def _check() -> None:
     cfg_path, data_dir = _paths()
     cfg = Config(cfg_path)
     print(f"config OK: {len(cfg['segments'])} segments, programming for {list(cfg['programming'])}")
@@ -205,13 +223,143 @@ async def check() -> None:
                 print(f"holo corner: ERROR {e}")
         await feats.close()
     for cat, meta in cfg["feeds"].items():
-        for f in meta["feeds"]:
+        fb = (meta.get("fallback") or {}).get("feeds", [])
+        for f in meta["feeds"] + fb:
             url = feed_url(f)
             items = await sources._feed(url)
             status = f"{len(items)} items, e.g. '{items[0]['title']}'" if items else "NO ITEMS (check the URL)"
-            print(f"feed [{cat}] {url}: {status}")
+            print(f"feed [{cat}{' fallback' if f in fb else ''}] {url}: {status}")
+    await _check_more(cfg, nav, sources, data_dir, kinds)
     await nav.close()
     await sources.close()
+
+
+async def _check_more(cfg, nav, sources, data_dir, kinds) -> None:
+    """The newer parts: voice, song levels, song corner, horror corner, countdown, Discord, jingles."""
+    import time as _t
+    from .levels import Levels
+    from .tts import cpu_budget
+    # the voice: how fast it speaks on this machine (it must be faster than real time)
+    try:
+        tts = TTS()
+        vcfg = dict(cfg["voice"])
+        ensure = _t.time()
+        k = await asyncio.to_thread(tts._load, vcfg["model"], vcfg["voices"])
+        loaded = _t.time() - ensure
+        text = "Coming up on the radio: a song from the eighties, then the weather for Lugano and Zurich."
+        t0 = _t.time()
+        samples, sr = await asyncio.to_thread(k.create, text, voice=vcfg["voice"])
+        took, length = _t.time() - t0, len(samples) / sr
+        speed = took / length
+        verdict = "OK" if speed < 0.9 else "SLOW (give the container more CPUs: 'cpus' in the compose file)"
+        print(f"voice: {verdict}, {length:.1f}s of speech in {took:.1f}s (x{speed:.2f} real time), "
+              f"{cpu_budget()} CPU thread(s), model loaded in {loaded:.1f}s")
+    except Exception as e:
+        print(f"voice: ERROR {e}")
+    # song levels and the song corner, on a few songs of the library
+    try:
+        lib = await nav.library()
+        print(f"library: {len(lib)} songs")
+        if lib:
+            import random as _r
+            sample = _r.sample(lib, min(8, len(lib)))
+            lv = Levels(cfg, nav, "/tmp/radio-check-levels.json")
+            t0 = _t.time()
+            song = await lv.apply(sample[0])
+            print(f"song levels: OK, '{song['title']}' by {song['artist']}: gain {song.get('gain_db', 0):+.1f} dB, "
+                  f"crossfade {song.get('xfade', '-')} s, measured in {_t.time() - t0:.1f}s")
+            if "song_story" in kinds:
+                feats = Features(cfg, sources, data_dir)
+                best = None
+                for sng in sample:
+                    info = await feats.song_info(sng)
+                    if info["lead"] or info["artist_lead"]:
+                        best = (sng, info)
+                        if info["lead"]:
+                            break
+                if best:
+                    sng, info = best
+                    what = f"article '{info['article']}', {len(info['facts'])} curiosities" if info["lead"] \
+                        else "no song article, but the artist has one"
+                    print(f"song corner: OK, e.g. '{sng['title']}' by {sng['artist']}: {what}")
+                else:
+                    print(f"song corner: OK, but none of {len(sample)} random songs has a Wikipedia article "
+                          "(it will use the album, year and genre tags)")
+                await feats.close()
+    except Exception as e:
+        print(f"library / song corner: ERROR {e}")
+    # the horror corner: the list of stories and tonight's one
+    if "horror" in kinds:
+        try:
+            feats = Features(cfg, sources, data_dir)
+            from .formats import horror_night
+            rule = next(r for r in cfg["segments"] if any(i["type"] == "horror" for i in r["_items"]))
+            stories = await feats.horror_list()
+            night, _ = horror_night(rule, datetime.now(cfg.tz).replace(hour=22, minute=0))
+            story = await feats.horror_data(night)
+            if not stories or not story:
+                print("horror corner: ERROR no stories could be read from the Creepypasta Wiki")
+            else:
+                print(f"horror corner: OK, {len(stories)} stories to choose from; tonight: '{story['title']}' "
+                      f"by {story.get('author') or 'unknown'}, {story.get('words', 0)} words")
+            await feats.close()
+        except Exception as e:
+            print(f"horror corner: ERROR {e}")
+    # countdown appointments in the calendar
+    if cfg.data.get("calendar", {}).get("ics") and cfg["countdown"].get("enabled", True):
+        personal = Personal(cfg)
+        try:
+            now = datetime.now(cfg.tz)
+            evs = await personal.countdowns(now, now + timedelta(days=7))
+            if evs:
+                for e in evs:
+                    print(f"countdown: '{e['name']}' on {e['start']:%a %d %b %H:%M} "
+                          f"(reminders from {cfg['countdown'].get('minutes_before', 90)} minutes before)")
+            else:
+                print("countdown: OK, no 'radio countdown' appointments in the next 7 days")
+        except Exception as e:
+            print(f"countdown: ERROR {e}")
+        await personal.close()
+    # Discord: the token, the bot, the channel and the Message Content intent
+    d = cfg.data.get("discord") or {}
+    if d.get("enabled"):
+        token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+        if not token:
+            print("discord: ERROR no token: set RADIO_DISCORD_TOKEN in ~/traefik/.env and recreate the container")
+        else:
+            import discord
+            client = discord.Client(intents=discord.Intents.none())
+            try:
+                await client.login(token)
+                app = await client.application_info()
+                ch = await client.fetch_channel(int(d.get("channel_id") or 0))
+                intent = app.flags.gateway_message_content or app.flags.gateway_message_content_limited
+                print(f"discord: {'OK' if intent else 'ERROR'}, bot '{app.name}', channel #{ch.name} on '{ch.guild.name}'"
+                      + ("" if intent else ": turn on Message Content Intent in the developer portal (Bot page)"))
+            except discord.LoginFailure:
+                print("discord: ERROR the token was refused (reset it on the Bot page and update .env)")
+            except discord.NotFound:
+                print(f"discord: ERROR channel {d.get('channel_id')} not found: copy its ID again (Developer Mode)")
+            except discord.Forbidden:
+                print("discord: ERROR the bot can't see the channel: invite it, and give it View Channels")
+            except Exception as e:
+                print(f"discord: ERROR {e}")
+            finally:
+                await client.close()
+    else:
+        print("discord: off (discord.enabled in radio.yaml)")
+    # the stream key, for cover-art links in the stream
+    print("cover art links: " + ("OK" if os.environ.get("RADIO_STREAM_KEY") and cfg["station"].get("public_url")
+                                 else "off (needs station.public_url and RADIO_STREAM_KEY)"))
+    # jingles: all of them composed and ready
+    try:
+        from .jingles import Jingles, NAMES
+        j = Jingles(cfg, TTS(), os.path.join(data_dir, "jingles"))
+        t0 = _t.time()
+        ready = [n for n in NAMES if await asyncio.to_thread(j.resolve, f"auto:{n}")]
+        print(f"jingles: OK, {len(ready)} of {len(NAMES)} ready ({_t.time() - t0:.0f}s)")
+    except Exception as e:
+        print(f"jingles: ERROR {e}")
 
 
 async def preview(name: str) -> None:
