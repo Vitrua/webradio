@@ -396,6 +396,17 @@ discord:
   voice: ""                    # the voice for the introduction ("" = the station voice)
   italian_voice: "if_sara"     # messages written in Italian are read with this voice
   sting: "auto:discord"        # a short jingle before each message ("" for none)
+  panel: true                  # post a control panel with buttons in the channel (pinned if the bot may)
+  quiz:                        # guess the corners' quizzes in the channel
+    enabled: true
+    announce_minutes: 5        # the bot announces a quiz this long before its first clue
+    on_air_results: true       # the speaker names the winners after the corner
+  requests:                    # "request <title> - <artist>": plays after the song or block on air
+    enabled: true
+    per_hour: 6                # at most this many requests per person per hour (0 = no limit)
+    sting: ""                  # a jingle before the request's introduction ("" for none)
+  timers:                      # "timer 19:00 pizza" / "timer 25m": countdown on air + alarm on time
+    enabled: true
 
 # ─── Countdown to appointments ───────────────────────────────────────────────
 # Write "radio countdown" in a calendar event's title or description. From 90 minutes before it, the

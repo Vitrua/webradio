@@ -59,6 +59,7 @@ class TTS:
         self._last_used = 0.0
         self._paths = ("", "")
         self.threads = 0  # 0 = from the container's CPU limit
+        self.marks: dict[str, list[float]] = {}  # rendered file -> start of each paragraph (seconds)
 
     def _load(self, model: str, voices: str):
         if self._kokoro is None or self._paths != (model, voices):
@@ -194,7 +195,9 @@ class TTS:
             t0 = time.time()
             chunks, sr = [], 24000
             styles: dict[str, object] = {}
+            starts, pos = [], 0
             for p in paragraphs:
+                starts.append(pos)
                 clip = parse_clip(p)
                 rec = parse_audio(p)
                 if clip:  # a few seconds of a song, between the words
@@ -205,6 +208,7 @@ class TTS:
                     samples, sr = self._speak(k, p, vcfg, styles)
                 chunks.append(samples)
                 chunks.append(np.zeros(int(sr * PARAGRAPH_PAUSE), dtype=np.float32))
+                pos += len(samples) + int(sr * PARAGRAPH_PAUSE)
             self._last_used = time.time()
         audio = np.concatenate(chunks) if chunks else np.zeros(sr, dtype=np.float32)
         log.info("spoke %.1fs of audio in %.1fs", len(audio) / sr, time.time() - t0)
@@ -212,7 +216,11 @@ class TTS:
             raw = os.path.join(td, "voice.wav")
             sf.write(raw, audio, sr)
             _master(raw, out_path, vcfg, jingles, len(audio) / sr)
-        return sf.info(out_path).duration
+        total = sf.info(out_path).duration
+        # where each paragraph starts in the finished file (the sting and a short lead come first)
+        lead = max(0.0, total - len(audio) / sr - 0.5)
+        self.marks[out_path] = [round(lead + x / sr, 2) for x in starts]
+        return total
 
 
 STING_LOUDNESS = -16.0  # the jingles stay where they are when the voice is made louder or softer

@@ -197,6 +197,7 @@ class Features:
         self._mem: dict[str, tuple[float, object]] = {}
         self._session: aiohttp.ClientSession | None = None
         self.nav = None   # the Navidrome client: the song quiz uses the library and the lyrics
+        self.quiz: dict | None = None  # the last guessing game written: answers and which lines are clues
         self.pron = None
         try:
             self._disk = json.loads(self.cache_file.read_text())
@@ -211,6 +212,11 @@ class Features:
     async def close(self):
         if self._session:
             await self._session.close()
+
+    def _note_quiz(self, corner: str, answers: list[str], answer: str, q: list[str], n: int, parts: bool = False) -> None:
+        """Remember the guessing game just written (for the Discord quiz): q is what _quiz returned."""
+        self.quiz = {"corner": corner, "answers": [x for x in answers if x], "answer": answer,
+                     "clues": q[1:1 + n], "reveal": q[-1], "parts": parts}
 
     async def _get(self, url: str, **params) -> dict:
         async with self._s().get(url, params=params or None) as r:
@@ -418,7 +424,9 @@ class Features:
         told += [masked[1]] if "entry2" in used else []
         if told:  # don't read the same Pokédex entry twice
             entries = [e for e in entries if _mask(e.rstrip("."), hide, "this Pokémon") not in told] or entries
-        out = [P.pick("pokemon_title", **a)] + _quiz(P, "pokemon", clues, a)
+        q = _quiz(P, "pokemon", clues, a)
+        self._note_quiz("Pokémon", [p["name"], p.get("japanese") or ""], p["name"], q, len(clues))
+        out = [P.pick("pokemon_title", **a)] + q
         # ---- the story
         out.append(P.pick("pokemon_intro" if p["region"] else "pokemon_intro_short", **a))
         if p["legendary"] or p["mythical"]:
@@ -486,7 +494,8 @@ class Features:
                     and not t["isMediaSpoiler"] and not t.get("isAdult")][:3]
             wiki = await self.wiki_search(f'"{title}" {"anime" if kind == "ANIME" else "manga"}', title)
             facts = self.curiosities(await self.wiki_article(wiki), 6) if wiki else []
-            return {"kind": kind, "title": title, "synopsis": first_sentences(unbracket(first_para), 4, 560),
+            return {"kind": kind, "title": title, "titles": [t for t in (m["title"].get("english"), m["title"].get("romaji")) if t],
+                    "synopsis": first_sentences(unbracket(first_para), 4, 560),
                     "format": FORMAT_WORDS.get(m.get("format") or "", "series"), "year": (m.get("startDate") or {}).get("year"),
                     "episodes": m.get("episodes"), "chapters": m.get("chapters"), "volumes": m.get("volumes"),
                     "studio": ((m.get("studios") or {}).get("nodes") or [{}])[0].get("name", ""), "maker": maker,
@@ -528,7 +537,9 @@ class Features:
         clues = [c1] + rest
         told = {mfacts[int(k[4:])][0] for k in used if k.startswith("fact")}
         facts = [f for f in facts if f not in told]
-        out = [P.pick(f"{kw}_title", **a)] + _quiz(P, "anime", clues, a)
+        q = _quiz(P, "anime", clues, a)
+        self._note_quiz(kw, [x["title"]] + list(x.get("titles") or []), x["title"], q, len(clues))
+        out = [P.pick(f"{kw}_title", **a)] + q
         # ---- the story
         out.append(P.pick("anime_intro" if x["year"] else "anime_intro_short", **a))
         if x["synopsis"]:
@@ -596,7 +607,9 @@ class Features:
         used = [masked[int(k[4:])][0] for k in keys if k.startswith("fact")]
         if "summary" not in keys:
             summary = None
-        out = [P.pick("pop_title", **a)] + _quiz(P, "pop", clues, a)
+        q = _quiz(P, "pop", clues, a)
+        self._note_quiz("pop culture", [x["title"]], x["title"], q, len(clues))
+        out = [P.pick("pop_title", **a)] + q
         out.append(P.pick("pop_intro", **a))
         rest = x["summary"] or ""
         if summary:  # its first sentence was the last clue: go on from there
@@ -686,7 +699,10 @@ class Features:
         out = [P.pick("holo_title", **a)]
         if born_today:
             out.append(P.pick("holo_birthday_today", who=_and(born_today), **a))
-        out += _quiz(P, "holo", clues, a) if len(clues) >= 2 else []
+        if len(clues) >= 2:
+            q = _quiz(P, "holo", clues, a)
+            self._note_quiz("hololive", [m["name"]], m["name"], q, len(clues), parts=True)
+            out += q
         # ---- the story
         out.append(P.pick("holo_member", **a))
         if m["profile"] and readable(m["profile"], 300) and "profile" not in used:
@@ -901,6 +917,8 @@ class Features:
         out.append(speech.clip_marker(song["id"], start, SAMPLE_SECONDS))
         out.append(P.pick("song_sample_suspense", **a))
         out.append(P.pick("song_reveal", **a))
+        self.quiz = {"corner": "song", "answers": [title], "answer": f"{title} by {song['artist']}",
+                     "artist": song["artist"], "clues": out[2:2 + len(clues)] + [out[-3]], "reveal": out[-1]}
         # ---- the story (what the clues already told isn't told again)
         if info["lead"]:
             rest = info["lead"][1:3] if "lead" in used else info["lead"][:3]

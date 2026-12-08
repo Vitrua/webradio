@@ -119,27 +119,53 @@ Calendar events and birthdays need no new Google setup. The radio reads the `cal
 2. Make sure the script runs regularly, for example every hour with cron. The radio re-reads the file every 5 minutes.
 3. Check with `docker compose exec radio python -m radio check`. It lists today's events and today's and tomorrow's birthdays.
 
-## Messages from Discord
+## The Discord channel: messages, quiz, requests and timers
 
-Write a message, or record a voice message, in one channel of your Discord server: the radio reads it
-(or plays it) like a listener message, with a short jingle and an introduction, right after the song or
-segment that is playing. Italian messages are read with the Italian voice. The bot reacts 📻 when it has
-your message and ✅ when it goes on air. Several messages air in the order they were sent.
+One channel of your Discord server is the radio's phone line:
+
+- **On air:** write a message, or record a voice message, and the radio reads it (or plays it) like a
+  listener message, with a short jingle and an introduction, right after the song or segment that is
+  playing. Italian messages are read with the Italian voice. 📻 = received, ✅ = on air. Several
+  messages air in the order they were sent.
+- **Quiz:** five minutes before a guessing game (Pokémon, anime, pop culture, holo, song corner) the bot
+  announces it in the channel. While the clues are on air, whatever you write there is a guess (🤔, up to
+  three each); at the reveal the bot marks them ✅ / ❌ (🎤 = right artist in the song quiz, one point).
+  The earlier you get it, the more points: one per clue you didn't need, plus one for being first. The
+  speaker names the winners after the corner, `score` shows the month's scoreboard, and the first quiz of
+  a new month crowns last month's champion on air.
+- **Song requests:** `request Bohemian Rhapsody - Queen` (also `title by artist`, or just the title).
+  When it's clear which song you mean, it plays right after the song or block on air (never pushing the
+  on-time news or an alarm later) with an introduction ("a request from Giacomo…"), and the bot says
+  when. Typos are fine. If it isn't sure, or you only write an artist, the bot answers with a list to
+  pick from; if nothing is close, it says so. Max `requests.per_hour` per person.
+- **Timers:** `timer 19:00 pizza`, `timer 7:30pm`, `timer 25m`, `timer 1h30 laundry`, `timer in 10
+  minutes`, `tra 20 minuti la pasta`. The radio says it on air, counts down after every song like for a
+  "radio countdown" appointment, and rings the alarm right on time. `timers` lists them with buttons to
+  cancel, `cancel timer` too. They're also on the web page's schedule.
+- **Control panel:** the bot posts (and pins, if it may) a message with buttons: message on air, request
+  a song, set a timer (each opens a small form), timers, quiz scores. `panel` posts it again, `help`
+  explains everything.
+- **Slash commands:** `/request` (suggests songs from your library as you type), `/timer`, `/timers`,
+  `/score`, `/onair`.
+
+Setup:
 
 1. Go to <https://discord.com/developers/applications>, click **New Application**, name it (e.g. "Vitrua
    Radio") and open **Bot**.
 2. On the Bot page, click **Reset Token**, copy the token, and add it to `~/traefik/.env` on the server:
    `RADIO_DISCORD_TOKEN=...`. Keep it secret, like a password.
 3. On the same page, under **Privileged Gateway Intents**, turn on **Message Content Intent** and save.
-4. Open **OAuth2 → URL Generator**: tick the scope **bot**, then the permissions **View Channels**,
-   **Read Message History** and **Add Reactions**. Open the generated link and add the bot to your server.
+4. Open **OAuth2 → URL Generator**: tick the scopes **bot** and **applications.commands**, then the
+   permissions **View Channels**, **Send Messages**, **Read Message History**, **Add Reactions**, **Embed
+   Links** and (to pin the panel) **Manage Messages**. Open the generated link and add the bot to your
+   server. Already added with fewer permissions? Just open the new link again: it updates them.
 5. In Discord, create the channel (e.g. `#radio`) and make sure the bot can see it.
 6. Turn on **Developer Mode** (User Settings → Advanced), right-click the channel → **Copy Channel ID**.
 7. In `config/radio.yaml`, under `discord:`, set `enabled: true` and `channel_id:` to that number.
    Optionally put your own user ID (right-click your name → Copy User ID) in `allowed_users`, so only you
-   can go on air.
+   can use it. `quiz:`, `requests:` and `timers:` there turn each part on or off.
 8. Rebuild and restart: `docker compose up -d --build radio`. The log says
-   `discord: connected as ..., listening to #radio`.
+   `discord: connected as ..., listening to #radio`, and `check` shows the bot's permissions.
 
 ## Importing your iTunes playlists into Navidrome
 
@@ -209,7 +235,8 @@ Live football flashes are only produced while someone is listening. Back-announc
 | `radio/formats.py` | the daily features: Pokémon, anime/manga, pop culture corner, holo corner |
 | `radio/kugo.py` | Kugo's journey: reads the Kugo API and the city facts from vitrua.top, builds the updates |
 | `radio/pronounce.py` | titles and artist names in their own language, from the language playlists |
-| `radio/discordbot.py` | listener messages and voice messages from a Discord channel |
+| `radio/discordbot.py` | the Discord channel: messages on air, quiz guesses and scores, song requests, timers, control panel, slash commands |
+| `radio/discordtools.py` | reading timers, checking guesses, finding requested songs |
 | `radio/personal.py` | calendar (.ics) events, birthdays and "radio countdown" appointments |
 | `radio/levels.py` | measures each song's loudness and silent ends, for even levels and tight crossfades |
 | `radio/jingles.py` | composes and synthesizes the jingles (no samples) |

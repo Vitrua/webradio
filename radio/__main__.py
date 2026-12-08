@@ -89,7 +89,7 @@ async def run() -> None:
         log.error("Navidrome not reachable yet: %s", e)
 
     asyncio.create_task(sports.run())
-    asyncio.create_task(DiscordInbox(cfg, planner).run())
+    asyncio.create_task(DiscordInbox(cfg, planner, nav).run())
     while True:
         try:
             if cfg.reload_if_changed():
@@ -381,6 +381,21 @@ async def _check_more(cfg, nav, sources, data_dir, kinds) -> None:
                 intent = app.flags.gateway_message_content or app.flags.gateway_message_content_limited
                 print(f"discord: {'OK' if intent else 'ERROR'}, bot '{app.name}', channel #{ch.name} on '{ch.guild.name}'"
                       + ("" if intent else ": turn on Message Content Intent in the developer portal (Bot page)"))
+                # what the bot may do in the channel
+                try:
+                    me = await ch.guild.fetch_member(app.id)
+                    perms = ch.permissions_for(me)
+                    need = {"View Channel": perms.view_channel, "Send Messages": perms.send_messages,
+                            "Add Reactions": perms.add_reactions, "Read Message History": perms.read_message_history,
+                            "Embed Links": perms.embed_links}
+                    missing = [k for k, v in need.items() if not v]
+                    print("discord permissions: " + ("OK" if not missing else "ERROR missing " + ", ".join(missing))
+                          + ("" if perms.manage_messages else " (without Manage Messages the control panel isn't pinned)"))
+                except Exception as e:
+                    print(f"discord permissions: couldn't check ({e})")
+                feats = [f"{k} {'on' if (d.get(k) or {}).get('enabled', True) else 'off'}" for k in ("quiz", "requests", "timers")]
+                print("discord features: " + ", ".join(feats) + f", control panel {'on' if d.get('panel', True) else 'off'}"
+                      + ". Slash commands need the bot invited with the 'applications.commands' scope.")
             except discord.LoginFailure:
                 print("discord: ERROR the token was refused (reset it on the Bot page and update .env)")
             except discord.NotFound:

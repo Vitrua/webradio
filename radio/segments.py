@@ -37,6 +37,7 @@ class SegmentWriter:
         self.personal = None  # calendar, set by __main__
         self.kugo = None  # Kugo's journey, set by __main__
         self.features = None  # daily features (Pokémon, anime, pop culture, holo), set by __main__
+        self.quiz: dict | None = None  # the guessing game in the last segment written, if any
 
     def phrases(self) -> Phrases:
         return Phrases(DEFAULT_PHRASES, self.cfg["phrases"], self.state.setdefault("phrase_memory", {}))
@@ -61,6 +62,10 @@ class SegmentWriter:
         speaks is the real one (start), not the scheduled one."""
         P = self.phrases()
         ctx = self._ctx(opening["start"] if opening else when)
+        self.quiz = None
+        quiz = None
+        if self.features:
+            self.features.quiz = None
         paragraphs: list[str] = []
         used_keys: list[str] = []
         self._used = used_keys  # so one segment never reads the same story in two blocks
@@ -129,11 +134,13 @@ class SegmentWriter:
                             fn = {"pokemon_of_day": self.features.pokemon, "anime_of_day": self.features.anime,
                                   "popculture": self.features.popculture}[kind]
                             lines = await fn(P, when, part, ctx)
+                        quiz = self._place_quiz(quiz, len(paragraphs), lines)
                         paragraphs += lines
                         content += bool(lines)
                 elif kind == "song_story":
                     if self.features and next_song:
                         lines = await self.features.song_story(P, next_song, ctx)
+                        quiz = self._place_quiz(quiz, len(paragraphs), lines)
                         paragraphs += lines
                         content += bool(lines)
                 elif kind == "horror":
@@ -170,10 +177,28 @@ class SegmentWriter:
                 i["type"] in ("greeting", "time") for i in rule["_items"]))
             if line:
                 paragraphs.insert(0, line[:1].upper() + line[1:])
-        paragraphs = [self._clean(p) for p in paragraphs if p and speech.split_voice(p)[1].strip()]
+                if quiz:
+                    quiz["clue_par"] = [i + 1 for i in quiz["clue_par"]]
+                    quiz["reveal_par"] += 1
+        keep = [i for i, p in enumerate(paragraphs) if p and speech.split_voice(p)[1].strip()]
+        paragraphs = [self._clean(paragraphs[i]) for i in keep]
         if not content:
             return [], []
+        if quiz and quiz["reveal_par"] in keep:
+            new = {old: n for n, old in enumerate(keep)}
+            quiz["clue_par"] = [new[i] for i in quiz["clue_par"] if i in new]
+            quiz["reveal_par"] = new[quiz["reveal_par"]]
+            self.quiz = quiz if quiz["clue_par"] else None
         return paragraphs, used_keys
+
+    def _place_quiz(self, quiz: dict | None, base: int, lines: list[str]) -> dict | None:
+        """Where the corner's guessing game sits among the segment's paragraphs."""
+        q = self.features.quiz if self.features else None
+        if quiz or not q or q.get("reveal") not in lines:
+            return quiz
+        self.features.quiz = None
+        clue_par = [base + lines.index(c) for c in q["clues"] if c in lines]
+        return {**q, "clue_par": clue_par, "reveal_par": base + lines.index(q["reveal"])}
 
     @staticmethod
     def _clean(p: str) -> str:
