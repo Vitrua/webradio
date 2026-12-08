@@ -19,6 +19,7 @@ from aiohttp import web
 from .config import Config
 from .navidrome import Navidrome
 from .formats import Features
+from .pronounce import Pronunciation
 from .kugo import Kugo
 from .personal import Personal
 from .playout import Planner
@@ -49,6 +50,9 @@ async def run() -> None:
     planner.writer.personal = Personal(cfg)
     planner.writer.kugo = Kugo(cfg)
     planner.writer.features = Features(cfg, sources, data_dir)
+    pron = Pronunciation(cfg, nav)  # titles and names in their own language, from the language playlists
+    planner.writer.pron = pron
+    planner.writer.features.pron = pron
 
     app = build_app(cfg, planner, broadcaster, tts, sports)
     runner = web.AppRunner(app, access_log=None)
@@ -89,6 +93,7 @@ async def run() -> None:
             if cfg.reload_if_changed():
                 nav.update(cfg["navidrome"])
                 await planner.replan()
+            await pron.refresh()
             await planner.extend(listening=broadcaster.listening())
             tts.maybe_unload(float(cfg["voice"]["keep_loaded_seconds"]))
             _cleanup(planner)
@@ -124,6 +129,13 @@ async def check() -> None:
                     print(f"  {group} {b['from']}: {src} -> {n} songs")
                 except Exception as e:
                     print(f"  {group} {b['from']}: {src} -> ERROR {e}")
+        pron = Pronunciation(cfg, nav)
+        await pron.refresh(force=True)
+        if pron.playlists:
+            print("pronunciation: " + ", ".join(f"'{n}' = {l}" for n, l in pron.playlists.items())
+                  + f" ({len(pron.songs)} songs, {len(pron.artists)} artists)")
+        else:
+            print("pronunciation: no language playlists found (see 'pronunciation' in radio.yaml)")
     except Exception as e:
         print(f"navidrome: ERROR {e}")
     for city in cfg["cities"]:

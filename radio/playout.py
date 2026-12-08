@@ -44,6 +44,7 @@ class Planner:
         self._warming: asyncio.Task | None = None
         self._news_warming: asyncio.Task | None = None
         self._listening = True
+        self._live = False  # True once planning for the real clock (simulations plan past days)
         self._songs: dict[str, dict] = {}
         self._lock = asyncio.Lock()
         self.last_error = ""
@@ -90,6 +91,7 @@ class Planner:
     async def extend(self, listening: bool) -> None:
         async with self._lock:
             self._listening = listening
+            self._live = True
             now = time.time()
             self._prune(now)
             items = self.items
@@ -185,6 +187,14 @@ class Planner:
 
     def _add(self, item: dict) -> dict:
         item.setdefault("id", secrets.token_hex(4))
+        now = time.time()
+        if self._live and now - 3600 < item["start"] < now + LATE_MARGIN:
+            # planning fell behind the clock (a slow render): start it a moment from now, from the
+            # beginning, instead of joining it halfway through
+            late = now + LATE_MARGIN - item["start"]
+            item["start"] += late
+            item["end"] += late
+            log.warning("planning was %.0fs behind: '%s' starts from the beginning", late, item.get("title"))
         if not self._listening:
             item["idle"] = True
         last = self.items[-1] if self.items else None
@@ -862,6 +872,7 @@ class Planner:
         raise RuntimeError(f"could not pick a song from {source}")
 
 
+LATE_MARGIN = 4.0      # seconds: an item planned for the past starts this far from now instead
 HOLD_BEFORE_DUCK = 90  # seconds: no "coming up" talk this close to an on-time segment
 WARM_AHEAD_HOURS = 3   # speak long stories this long before they air
 NEWS_AHEAD = 30 * 60   # fetch the feeds of news due this soon

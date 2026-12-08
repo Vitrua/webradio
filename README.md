@@ -34,6 +34,7 @@ It works like ErsatzTV does for TV. The schedule always runs on the wall clock, 
 
 - **Programming by day group** (weekday / weekend, or your own groups and single days). Each time block plays a Navidrome playlist (smart playlists work), several playlists, a genre, your starred songs or the whole library shuffled. It avoids repeating songs and artists too soon.
 - **Spoken segments** at clock times or every N songs, built from blocks: `greeting`, `time`, `station_id`, `weather`, `sun`, `news:<feed>`, `text:"…"`, `back_announce`.
+- **Titles and artists pronounced in their language:** Navidrome playlists named after a language ("Italiano", "Japanese", "日本語", "Español", "K-pop"...) tell the radio which songs, and which artists, are in which language. "Felicità" is then said the Italian way and "Despacito" the Spanish way, in the middle of an English sentence. Japanese titles in kanji or kana are read from their romaji, and Chinese, Korean and Vietnamese titles are read properly instead of being skipped. Map playlists with other names under `pronunciation:` in the config; `python -m radio check` lists what it found.
 - **Lots of variety:** every line is drawn at random from a phrase pool, and a sentence doesn't come back until at least half of its pool (up to eight others) has been used. You can override any pool in the config. Each segment can use its own voice (the Pokémon of the day in one voice, the holo corner in another).
 - **Every song at the same loudness:** each song is measured once (and cached in `data/levels.json`) and played at `voice.music_loudness`, so loud modern masters and quiet old recordings sit at one level and the voice stays a little above them. The silence at the start and end of each file is trimmed, and songs blend into each other like a DJ mix: the next song comes in at full strength where the previous one starts fading out (measured per song, 1.5 to 10 seconds), and its player is opened a few seconds early so there's never a gap.
 - **A full shuffle cycle:** in shuffle mode the whole library is one shuffled list, and every song plays once before the list starts over (also across restarts). Playlists, genres and starred songs work the same way. Songs you add to Navidrome join the current cycle at random places within about six hours (the song list is refreshed that often).
@@ -206,6 +207,7 @@ Live football flashes are only produced while someone is listening. Back-announc
 | `radio/sports.py` | live football: finds your teams' matches, turns score changes into flashes |
 | `radio/formats.py` | the daily features: Pokémon, anime/manga, pop culture corner, holo corner |
 | `radio/kugo.py` | Kugo's journey: reads the Kugo API and the city facts from vitrua.top, builds the updates |
+| `radio/pronounce.py` | titles and artist names in their own language, from the language playlists |
 | `radio/discordbot.py` | listener messages and voice messages from a Discord channel |
 | `radio/personal.py` | calendar (.ics) events, birthdays and "radio countdown" appointments |
 | `radio/levels.py` | measures each song's loudness and silent ends, for even levels and tight crossfades |

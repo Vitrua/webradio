@@ -120,7 +120,22 @@ _SYMBOLS = {
 }
 
 
+_MARKED = re.compile(r"⟦([a-z]{2})\|([^⟧]*)⟧")
+
+
 def clean(text: str, lang: str = "en") -> str:
+    """Tidy text for the voice. Titles and names marked with their language (⟦it|Felicità⟧) are set
+    aside and put back untouched, so their own letters and accents survive."""
+    kept = []
+
+    def keep(m):
+        kept.append(m.group(0))
+        return f"QXMARK{len(kept) - 1}QX"
+    out = _clean(_MARKED.sub(keep, text), lang)
+    return re.sub(r"QXMARK(\d+)QX", lambda m: kept[int(m.group(1))], out)
+
+
+def _clean(text: str, lang: str = "en") -> str:
     """Strip markup and symbols that TTS reads badly."""
     t = html.unescape(_TAG.sub(" ", text or ""))
     t = _URL.sub("", t)
@@ -189,7 +204,7 @@ def parse_audio(paragraph: str) -> str | None:
 def plain(paragraphs: list[str]) -> str:
     """Script text for the web page and logs."""
     return "\n".join("♪ (a few seconds of the song)" if parse_clip(p) else "🎤 (voice message)" if parse_audio(p)
-                      else split_voice(p)[1] for p in paragraphs)
+                      else _MARKED.sub(lambda m: m.group(2), split_voice(p)[1]) for p in paragraphs)
 
 
 class Phrases:

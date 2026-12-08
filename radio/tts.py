@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from .pronounce import has_marks, phonemes
 from .speech import parse_audio, parse_clip, split_voice, voice_lang
 
 log = logging.getLogger("radio.tts")
@@ -60,11 +61,20 @@ class TTS:
     def _load(self, model: str, voices: str):
         if self._kokoro is None or self._paths != (model, voices):
             from kokoro_onnx import Kokoro  # heavy import, deferred
+            import onnxruntime as rt
             ensure_models(model, voices)
             t = time.time()
-            self._kokoro = Kokoro(model, voices)
+            # as many threads as the CPUs this container may use, and no busy-waiting: with a CPU limit
+            # (docker "cpus"), more threads than that fight for the same slice and speech gets much slower
+            threads = cpu_budget()
+            so = rt.SessionOptions()
+            so.intra_op_num_threads = threads
+            so.inter_op_num_threads = 1
+            so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            session = rt.InferenceSession(model, so, providers=["CPUExecutionProvider"])
+            self._kokoro = Kokoro.from_session(session, voices)
             self._paths = (model, voices)
-            log.info("voice model loaded in %.1fs", time.time() - t)
+            log.info("voice model loaded in %.1fs (%d thread%s)", time.time() - t, threads, "" if threads == 1 else "s")
         return self._kokoro
 
     def maybe_unload(self, keep_seconds: float) -> None:
@@ -90,8 +100,12 @@ class TTS:
             return data, sr
         if voice not in styles:
             styles[voice] = self._style(k, voice)
-        samples, sr = k.create(text, voice=styles[voice], speed=float(vcfg.get("speed", 1.0)),
-                               lang=voice_lang(voice.split(":")[0].split("+")[0]))
+        lang = voice_lang(voice.split(":")[0].split("+")[0])
+        if has_marks(text):  # titles or names in other languages: each part with its own sounds
+            samples, sr = k.create(phonemes(k.tokenizer, text, lang), voice=styles[voice],
+                                   speed=float(vcfg.get("speed", 1.0)), is_phonemes=True)
+        else:
+            samples, sr = k.create(text, voice=styles[voice], speed=float(vcfg.get("speed", 1.0)), lang=lang)
         samples = samples.astype(np.float32)
         if path:
             try:
@@ -200,6 +214,24 @@ class TTS:
 
 
 STING_LOUDNESS = -16.0  # the jingles stay where they are when the voice is made louder or softer
+
+
+def cpu_budget() -> int:
+    """How many CPUs this process may really use: the container's CPU limit if there is one."""
+    n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    try:  # cgroup v2: "max 100000" or "100000 100000"
+        quota, period = open("/sys/fs/cgroup/cpu.max").read().split()[:2]
+        if quota != "max":
+            n = min(n, max(1, int(int(quota) / int(period))))
+    except (OSError, ValueError):
+        try:  # cgroup v1
+            quota = int(open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read())
+            period = int(open("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read())
+            if quota > 0:
+                n = min(n, max(1, quota // period))
+        except (OSError, ValueError):
+            pass
+    return max(1, n)
 
 
 def _master(voice_wav: str, out_path: str, vcfg: dict, jingles: dict, voice_seconds: float) -> None:

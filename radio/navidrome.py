@@ -152,6 +152,10 @@ class Navidrome:
             return (await self._get("getPlaylist", id=match["id"]))["playlist"].get("entry", [])
         return await self._cached(f"pl:{name.lower()}", 900, fetch)
 
+    async def playlist_names(self) -> list[str]:
+        pls = (await self._get("getPlaylists")).get("playlists", {}).get("playlist", [])
+        return [p["name"] for p in pls]
+
     async def starred(self) -> list[dict]:
         async def fetch():
             return (await self._get("getStarred2")).get("starred2", {}).get("song", [])

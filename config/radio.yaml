@@ -10,7 +10,7 @@ station:
   timezone: "Europe/Zurich"
   bitrate: 192                 # MP3 kbps
   clock: "24h"                 # how times are spoken: 24h ("nineteen thirty") or 12h ("seven thirty p.m.")
-  lookahead_minutes: 12        # how far ahead the playout is planned (segments are rendered this early)
+  lookahead_minutes: 15        # how far ahead the playout is planned (segments are rendered this early)
   idle_shutdown_seconds: 20    # stop encoding this long after the last listener leaves
 
 navidrome:
@@ -372,13 +372,22 @@ calendar:
 
 # ─── Kugo ───────────────────────────────────────────────────────────────────────
 # Read from the same API and city facts that vitrua.top uses (facts: the site's script, else Wikipedia).
+# ─── Pronunciation of titles and artists ─────────────────────────────────────
+# Playlists named after a language ("Italiano", "Japanese", "日本語", "Español", "K-pop"...) are found by
+# themselves: their songs' titles and artists, and other songs by the same artists, are pronounced in
+# that language. If a playlist's name doesn't say its language, map it here (it, ja, es, fr, pt, de, zh,
+# vi, ko, ru, nl, sv, pl, tr, el, hi, en). "python -m radio check" lists what it found.
+pronunciation:
+  enabled: true
+  playlists: {}                # e.g. { "Canzoni di casa": it, "Anime OST": ja }
+
 # ─── Messages from Discord ────────────────────────────────────────────────────
 # Write or record a voice message in one channel of your Discord server: the radio reads it (or plays
 # it) like a listener message, right after the song or segment on air. The bot's token goes in
 # RADIO_DISCORD_TOKEN in ~/traefik/.env; see the README for the setup.
 discord:
-  enabled: false               # true once the bot is set up
-  channel_id: 0                # right-click the channel in Discord > Copy Channel ID
+  enabled: true                # true once the bot is set up
+  channel_id: 1579816985032663100   # right-click the channel in Discord > Copy Channel ID
   allowed_users: []            # optional: only these Discord user IDs; empty = anyone who can write there
   max_chars: 800               # longer messages are cut
   voice: ""                    # the voice for the introduction ("" = the station voice)

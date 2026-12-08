@@ -770,8 +770,11 @@ class Features:
             album = ""
         genre = re.split(r"[;/,|]", song.get("genre") or "")[0].strip()
         title = speech.song_title(song["title"])
-        a = {**ctx, "title": title, "artist": song["artist"],
-             "album": speech.song_title(album) if album else "", "year": speech.year(year) if year > 1900 else "",
+        pron = getattr(self, "pron", None)
+        said_title = pron.title(song, title) if pron else title
+        said_artist = pron.artist(song) if pron else song["artist"]
+        a = {**ctx, "title": said_title, "artist": said_artist,
+             "album": (pron.title(song, speech.song_title(album)) if pron else speech.song_title(album)) if album else "", "year": speech.year(year) if year > 1900 else "",
              "decade": speech.decade(year) if year > 1900 else "",
              "genre": genre.lower() if genre.istitle() and "-" not in genre else genre}
 

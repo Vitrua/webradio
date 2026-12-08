@@ -102,11 +102,11 @@ class SegmentWriter:
                             content += 1
                 elif kind == "back_announce":
                     if prev_song:
-                        line = P.pick("back_announce", title=speech.song_title(prev_song["title"]),
-                                      artist=prev_song["artist"], **ctx)
+                        line = P.pick("back_announce", title=self._title(prev_song),
+                                      artist=self._artist(prev_song), **ctx)
                         if next_song and not has_coming_up and random.random() < item.get("up_next_chance", 0.5):
-                            line += " " + P.pick("up_next", title=speech.song_title(next_song["title"]),
-                                                 artist=next_song["artist"], **ctx)
+                            line += " " + P.pick("up_next", title=self._title(next_song),
+                                                 artist=self._artist(next_song), **ctx)
                         paragraphs.append(line)
                         content += 1
                 elif kind == "countdown":
@@ -232,7 +232,7 @@ class SegmentWriter:
             if details and extra < 2:
                 name = self._song_detail(P, s)
                 extra += bool(name)
-            name = _tidy(name or P.pick("song_ref", title=speech.song_title(s["title"]), artist=s["artist"]))
+            name = _tidy(name or P.pick("song_ref", title=self._title(s), artist=self._artist(s)))
             if i == 0:
                 parts.append(name)
             elif i == len(songs) - 1 and len(songs) > 2:
@@ -240,6 +240,15 @@ class SegmentWriter:
             else:
                 parts.append(f"{P.pick('song_join')} {name}")
         return ", ".join(parts)
+
+    pron = None  # Pronunciation: titles and names in their own language (set by the app)
+
+    def _title(self, s: dict) -> str:
+        t = speech.song_title(s["title"])
+        return self.pron.title(s, t) if self.pron else t
+
+    def _artist(self, s: dict) -> str:
+        return self.pron.artist(s) if self.pron else s["artist"]
 
     @staticmethod
     def _album(s: dict) -> str:
@@ -257,8 +266,10 @@ class SegmentWriter:
 
     def _song_detail(self, P: Phrases, s: dict) -> str | None:
         """'Gurenge by LiSA, from the album Lit' or 'Idol, a 2023 hit by YOASOBI', sometimes."""
-        title, artist = speech.song_title(s["title"]), s["artist"]
+        title, artist = self._title(s), self._artist(s)
         album, year = self._album(s), self._year(s)
+        if album and self.pron:
+            album = self.pron.title(s, album)
         r = random.random()
         if album and year and r < 0.07:
             return P.pick("song_ref_year_album", title=title, artist=artist, album=album, year=speech.year(year))
@@ -284,13 +295,13 @@ class SegmentWriter:
             if max(years) - min(years) >= 20:
                 old = songs[years.index(min(years))]
                 options.append(("upnext_span", {"old": speech.year(min(years)), "new": speech.year(max(years)),
-                                                "old_title": speech.song_title(old["title"])}))
+                                                "old_title": self._title(old)}))
             if len(songs) >= 3 and len({y // 10 for y in years}) == len(songs):
                 options.append(("upnext_decades", {"count": speech.num(len(songs))}))
         elif any(years) and min(y for y in years if y) < 1985:
             y = min(y for y in years if y)
             old = songs[years.index(y)]
-            options.append(("upnext_oldie", {"year": speech.year(y), "old_title": speech.song_title(old["title"]),
+            options.append(("upnext_oldie", {"year": speech.year(y), "old_title": self._title(old),
                                              "decade": speech.decade(y)}))
         if all(genres) and len({g.lower() for g in genres}) == 1 and genres[0].lower() not in ("other", "unknown", "misc"):
             g = genres[0]
@@ -298,7 +309,7 @@ class SegmentWriter:
             options.append(("upnext_same_genre", {"genre": g}))
         dup = [a for a in set(artists) if artists.count(a) >= 2]
         if dup:
-            who = songs[artists.index(dup[0])]["artist"]
+            who = self._artist(songs[artists.index(dup[0])])
             options.append(("upnext_same_artist", {"artist": who, "count": speech.num(artists.count(dup[0]))}))
         if not options or random.random() > SONGS_IN_COMMON_CHANCE:
             return ""
