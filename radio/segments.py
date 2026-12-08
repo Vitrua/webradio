@@ -131,6 +131,11 @@ class SegmentWriter:
                             lines = await fn(P, when, part, ctx)
                         paragraphs += lines
                         content += bool(lines)
+                elif kind == "song_story":
+                    if self.features and next_song:
+                        lines = await self.features.song_story(P, next_song, ctx)
+                        paragraphs += lines
+                        content += bool(lines)
                 elif kind == "horror":
                     if self.features:
                         lines = await self.features.horror(P, when, rule, ctx)
@@ -172,6 +177,8 @@ class SegmentWriter:
 
     @staticmethod
     def _clean(p: str) -> str:
+        if speech.parse_clip(p):  # a song sample, not words
+            return p
         voice, text = speech.split_voice(p)
         if voice is None:
             return speech.clean(text)

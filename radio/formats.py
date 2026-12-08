@@ -726,6 +726,116 @@ class Features:
         return out
 
 
+    # ---- Song corner --------------------------------------------------------
+    MUSIC_WORDS = re.compile(r"\b(singer|songwriter|band|musician|rapper|group|duo|trio|composer|dj|producer|"
+                             r"vocalist|guitarist|pianist|idol|musical|artist|unit|orchestra|ensemble)\b", re.I)
+
+    async def song_info(self, song: dict) -> dict:
+        """What Wikipedia knows about a song and its artist (cached a month per song)."""
+        title, artist = speech.song_title(song["title"]), song["artist"]
+
+        async def fetch():
+            out = {"article": "", "lead": [], "facts": [], "artist_lead": "", "artist_facts": []}
+            try:
+                hit = await self.wiki_search(f'"{title}" {artist} song', title)
+                if hit and _norm(re.sub(r"\s*\(.*\)$", "", hit)) == _norm(title):
+                    art = await self.wiki_article(hit)
+                    lead = art["lead"]
+                    if any(w in lead.lower() for w in _name_words(artist)):  # the right song, not a namesake
+                        out["article"] = hit
+                        out["lead"] = [x for x in sentences(unbracket(lead))[:4] if readable(x, 280)]
+                        out["facts"] = self.curiosities(art, 6)
+            except Exception as e:
+                log.info("song article for %s: %s", title, e)
+            try:
+                hit = await self.wiki_search(f"{artist} music", artist)
+                if hit:
+                    art = await self.wiki_article(hit)
+                    first = (sentences(unbracket(art["lead"])) or [""])[0]
+                    if self.MUSIC_WORDS.search(first) and any(w in first.lower() for w in _name_words(artist)):
+                        out["artist_lead"] = first if readable(first, 300) else ""
+                        out["artist_facts"] = self.curiosities(art, 3)
+            except Exception as e:
+                log.info("artist article for %s: %s", artist, e)
+            return out
+        return await self._cached(f"song:{song['id']}", 30 * 86400, fetch, disk=True)
+
+    async def song_story(self, P, song: dict, ctx: dict) -> list[str]:
+        """Guess the song first (clues, then a five-second sample), the reveal, its story, then the song."""
+        info = await self.song_info(song)
+        year = int(song.get("year") or 0)
+        album = (song.get("album") or "").strip()
+        if album.lower() in (song["title"].lower(), song["artist"].lower()) or re.search(r"unknown|^\[", album, re.I):
+            album = ""
+        genre = re.split(r"[;/,|]", song.get("genre") or "")[0].strip()
+        title = speech.song_title(song["title"])
+        a = {**ctx, "title": title, "artist": song["artist"],
+             "album": speech.song_title(album) if album else "", "year": speech.year(year) if year > 1900 else "",
+             "decade": speech.decade(year) if year > 1900 else "",
+             "genre": genre.lower() if genre.istitle() and "-" not in genre else genre}
+
+        def hidden(text: str) -> str | None:
+            """The song's title and its artist taken out of a sentence (None if they'd slip through)."""
+            t = _mask(text.rstrip("."), [title], "this song")
+            t = _mask(t, [song["artist"]], "the artist") if t else None
+            if not t:
+                return None
+            t = re.sub(r"\b(the artist) are\b", r"\1 is", t, flags=re.I)
+            t = re.sub(r"^This song is (an? )", r"It's \1", t)   # "This song is a song by..." -> "It's a song by..."
+            t = re.sub(r"\b(band|singer|rapper|group|duo|trio|musician|singer-songwriter|idol|artist|producer|DJ) the artist\b",
+                       r"\1 whose name I'm keeping secret", t, flags=re.I)
+            return t
+
+        # ---- the guessing game: two clues, a sample, the reveal
+        clues = []
+        if a["decade"] and a["genre"]:
+            clues.append(P.pick("song_clue_decade_genre", **a))
+        elif a["decade"]:
+            clues.append(P.pick("song_clue_decade", **a))
+        elif a["genre"]:
+            clues.append(P.pick("song_clue_genre", **a))
+        used_lead = False
+        lead0 = hidden(info["lead"][0]) if info["lead"] else None
+        artist0 = hidden(info["artist_lead"]) if info["artist_lead"] else None
+        if lead0 and len(lead0) < 260:
+            clues.append(_clue(P, "song_clue_about", "about", lead0, a))
+            used_lead = True
+        elif artist0:
+            clues.append(_clue(P, "song_clue_artist", "about", artist0, a))
+        start = float(song.get("start_at", 0)) + max(20.0, float(song.get("duration", 180)) * 0.35)
+        out = [P.pick("song_corner_title", **a), P.pick("song_quiz_intro", **a)]
+        leads = ["quiz_first", "quiz_second"]
+        for lead, clue in zip(leads, clues):
+            out.append(f"{P.pick(lead)} {clue[:1].upper() + clue[1:]}")
+        out.append(P.pick("song_sample_intro", **a))
+        out.append(speech.clip_marker(song["id"], start, SAMPLE_SECONDS))
+        out.append(P.pick("song_sample_suspense", **a))
+        out.append(P.pick("song_reveal", **a))
+        # ---- the story
+        if info["lead"]:
+            rest = info["lead"][1:3] if used_lead else info["lead"][:3]
+            if not used_lead:
+                out.append(_clue(P, "song_corner_about", "about", rest[0].rstrip("."), a))
+                rest = rest[1:]
+            out += rest
+        else:
+            if a["album"] and a["year"]:
+                out.append(P.pick("song_corner_album_year", **a))
+            elif a["album"]:
+                out.append(P.pick("song_corner_album", **a))
+            elif a["year"]:
+                out.append(P.pick("song_corner_year", **a))
+        if info["artist_lead"]:
+            out.append(_clue(P, "song_corner_artist", "about", info["artist_lead"].rstrip("."), a))
+        facts = info["facts"]
+        out += _facts(P, facts, "song_corner_fact", a)
+        if len(facts) < 3 and info["artist_facts"]:
+            out += _facts(P, info["artist_facts"][:3 - len(facts)], "song_corner_artist_fact", a)
+        if not info["lead"] and not facts and not info["artist_lead"]:
+            out.append(P.pick("song_corner_noinfo", **a))
+        out.append(P.pick("song_corner_listen", **a))
+        return out
+
     # ---- Horror corner ----------------------------------------------------
     # Stories from the Creepypasta Wiki (creepypasta.fandom.com): the user stories are CC BY-SA, so they
     # can be read with credit to the author and the wiki; the archive also holds public-domain classics.
@@ -816,6 +926,7 @@ def horror_night(rule: dict, when: datetime) -> tuple[date, bool]:
     return night, bool(times) and now >= times[-1]
 
 
+SAMPLE_SECONDS = 5.0   # the song corner's taste of the song, before the reveal
 HORROR_MIN_BYTES, HORROR_MAX_BYTES = 2500, 9000
 HORROR_MIN_WORDS, HORROR_MAX_WORDS = 400, 1500   # about 3 to 10 minutes read aloud
 
@@ -879,6 +990,16 @@ def _clue(P, key: str, field: str, value: str, a: dict) -> str:
     return line.replace("\x00", value)
 
 
+def _norm(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def _name_words(name: str) -> list[str]:
+    """The words that identify an artist in a text: 'The Beatles' -> ['beatles']."""
+    words = [w for w in re.findall(r"[\w'-]+", name.lower()) if len(w) >= 3 and w not in _STOP]
+    return words or [name.lower()]
+
+
 def _quiz(P, corner: str, clues: list[str], a: dict) -> list[str]:
     """'Can you guess today's Pokémon? First clue: ... Second clue: ... Last clue: ... Got it? It's Pikachu!'"""
     leads = ["quiz_first", "quiz_second", "quiz_last"] if len(clues) >= 3 else ["quiz_first", "quiz_last"]
@@ -917,7 +1038,7 @@ def _mask(text: str, names: list[str], instead: str) -> str | None:
     return out
 
 
-COMMON_STARTS = {"the", "in", "it", "its", "a", "an", "this", "these", "those", "during", "after", "before", "when",
+COMMON_STARTS = {"the", "in", "it", "its", "it's", "she's", "he's", "they're", "there's", "a", "an", "this", "these", "those", "during", "after", "before", "when",
                  "according", "on", "at", "as", "for", "one", "some", "many", "while", "although", "since", "unlike",
                  "with", "by", "from", "despite", "originally", "early", "later", "both", "each", "her", "his", "their",
                  "she", "he", "they", "there", "several", "most", "all", "another", "following", "between", "over", "only"}

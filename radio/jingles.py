@@ -12,6 +12,7 @@
   auto:alarm       ~3.4 s  alarm clock: bursts of digital beeps (calendar "radio countdown" alarms)
   auto:countdown   ~1.8 s  a clock ticking faster, then a bell (before each countdown reminder)
   auto:horror      ~4.6 s  drone, a wobbly music box, a heartbeat and a dissonant hit
+  auto:songcorner  ~3.8 s  vinyl crackle, a needle drop, a warm jazzy chord and a walking bass
 
 Anywhere a jingle file is accepted in radio.yaml, "auto:<name>" uses these; a path uses your own file.
 They are generated once into /data/jingles (the station ID again if the name or voice changes).
@@ -34,7 +35,7 @@ import soundfile as sf
 log = logging.getLogger("radio.jingles")
 SR = 44100
 NAMES = ("news", "upnext", "sports", "station_id", "pokemon", "anime", "popculture", "holo", "kugo",
-         "alarm", "countdown", "horror")
+         "alarm", "countdown", "horror", "songcorner")
 VERSIONS = {"news": 2, "upnext": 3}  # bump when a design changes, so the new one is composed
 
 
@@ -604,9 +605,49 @@ def _horror():
     return m.buf, 0
 
 
+def crackle(dur: float, seed: int = 21) -> np.ndarray:
+    """Vinyl crackle: sparse pops over a soft hiss."""
+    n = int(dur * SR)
+    rng = np.random.default_rng(seed)
+    out = rng.standard_normal(n) * 0.006
+    for at in rng.integers(0, n - 200, int(dur * 25)):
+        out[at:at + 60] += rng.standard_normal(60) * np.exp(-np.arange(60) / 8) * rng.uniform(0.05, 0.25)
+    return out
+
+
+def needle_drop() -> np.ndarray:
+    """The thump of a needle landing on a record."""
+    n = int(0.25 * SR)
+    t = np.arange(n) / SR
+    return (np.sin(2 * np.pi * 70 * t) * np.exp(-t / 0.04) * 0.5
+            + np.random.default_rng(3).standard_normal(n) * np.exp(-t / 0.01) * 0.2)
+
+
+def _songcorner():
+    """~3.8 s: crackle, a needle drop, then a warm jazzy chord with a walking bass and a brushed hat."""
+    m = Mix(4.0)
+    m.add(crackle(3.9), 0.0, 1.0)
+    m.add(needle_drop(), 0.35, 0.9)
+    start = 0.6
+    beat = 0.42
+    for i, n in enumerate([41, 45, 48, 50]):  # walking bass
+        m.add(bass(hz(n), beat * 0.9), start + i * beat, 0.75)
+    for i in range(8):
+        m.add(hat(seed=60 + i, decay=0.05), start + i * beat / 2, 0.35 if i % 2 else 0.2, pan=0.3)
+    for k, n in enumerate([60, 64, 67, 71, 74]):  # Fmaj9-ish, rolled like a piano
+        m.add(epiano(hz(n), 2.4), start + 0.02 * k, 0.35, pan=-0.2 + 0.1 * k)
+    land = start + 4 * beat
+    for k, n in enumerate([58, 62, 65, 69, 72]):
+        m.add(epiano(hz(n), 1.8), land + 0.03 * k, 0.35, pan=-0.2 + 0.1 * k)
+    m.add(bass(hz(34), 1.4), land, 0.85)
+    m.add(kick(0.4), land, 0.6)
+    return m.buf, 0
+
+
 COMPOSE = {"news": _news, "upnext": _upnext, "sports": _sports, "station_id": _station_id,
            "pokemon": _pokemon, "anime": _anime, "popculture": _popculture, "holo": _holo, "kugo": _kugo,
-           "alarm": _alarm, "countdown": _countdown, "horror": _horror}
+           "alarm": _alarm, "countdown": _countdown, "horror": _horror,
+           "songcorner": _songcorner}
 
 
 def _master(buf: np.ndarray, out: str, target: float = -16.0) -> None:

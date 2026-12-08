@@ -160,9 +160,22 @@ def voice_lang(voice: str) -> str:
         voice.strip()[:1], "en-us")
 
 
+# A paragraph that is a few seconds of a song instead of speech (the song corner's sample).
+_CLIP = re.compile(r"^\[\[clip:([\w.-]+)@([\d.]+)(?:\+([\d.]+))?\]\]$")
+
+
+def clip_marker(song_id: str, start: float, seconds: float = 5.0) -> str:
+    return f"[[clip:{song_id}@{start:.1f}+{seconds:.1f}]]"
+
+
+def parse_clip(paragraph: str) -> tuple[str, float, float] | None:
+    m = _CLIP.match(paragraph.strip())
+    return (m.group(1), float(m.group(2)), float(m.group(3) or 5)) if m else None
+
+
 def plain(paragraphs: list[str]) -> str:
     """Script text for the web page and logs."""
-    return "\n".join(split_voice(p)[1] for p in paragraphs)
+    return "\n".join("♪ (a few seconds of the song)" if parse_clip(p) else split_voice(p)[1] for p in paragraphs)
 
 
 class Phrases:

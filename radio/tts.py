@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from .speech import split_voice, voice_lang
+from .speech import parse_clip, split_voice, voice_lang
 
 log = logging.getLogger("radio.tts")
 
@@ -28,6 +28,7 @@ PARAGRAPH_PAUSE = 0.45
 RATE = 44100
 CACHE_MIN_CHARS = 250       # long paragraphs (stories) are kept, so a repeat airing doesn't re-speak them
 CACHE_DAYS = 3
+CLIP_RMS = 0.07             # level of a song sample inside a segment, about the voice's level
 
 
 def ensure_models(model: str, voices: str) -> None:
@@ -48,6 +49,7 @@ def ensure_models(model: str, voices: str) -> None:
 class TTS:
     def __init__(self, cache_dir: str | Path | None = None):
         self.cache_dir = Path(cache_dir) if cache_dir else None
+        self.clip_source = None  # song id -> file path or stream URL (set by the planner)
         self._kokoro = None
         self._lock = threading.Lock()
         self._last_used = 0.0
@@ -97,6 +99,29 @@ class TTS:
             except OSError as e:
                 log.warning("speech cache: %s", e)
         return samples, sr
+
+    def _clip(self, song_id: str, start: float, seconds: float, sr: int) -> np.ndarray:
+        """A few seconds of a song as mono samples at the voice's rate, faded in and out and brought
+        to about the voice's level. Silence if the song can't be read."""
+        src = self.clip_source(song_id) if self.clip_source else None
+        if not src:
+            return np.zeros(int(sr * 0.5), dtype=np.float32)
+        try:
+            r = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.2f}",
+                                "-i", src, "-t", f"{seconds:.2f}", "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"],
+                               capture_output=True, timeout=60)
+            x = np.frombuffer(r.stdout, dtype=np.float32).copy()
+        except (subprocess.TimeoutExpired, OSError) as e:
+            log.warning("song sample: %s", e)
+            return np.zeros(int(sr * 0.5), dtype=np.float32)
+        if len(x) < sr:
+            return np.zeros(int(sr * 0.5), dtype=np.float32)
+        rms = float(np.sqrt(np.mean(x ** 2))) or 1.0
+        x *= CLIP_RMS / rms
+        fade = int(sr * 0.4)
+        x[:fade] *= np.linspace(0, 1, fade)
+        x[-fade:] *= np.linspace(1, 0, fade)
+        return np.clip(x, -0.98, 0.98).astype(np.float32)
 
     def warm(self, paragraphs: list[str], vcfg: dict) -> int:
         """Speak long paragraphs ahead of time into the cache, one at a time (other segments can render
@@ -149,7 +174,11 @@ class TTS:
             chunks, sr = [], 24000
             styles: dict[str, object] = {}
             for p in paragraphs:
-                samples, sr = self._speak(k, p, vcfg, styles)
+                clip = parse_clip(p)
+                if clip:  # a few seconds of a song, between the words
+                    samples = self._clip(*clip, sr)
+                else:
+                    samples, sr = self._speak(k, p, vcfg, styles)
                 chunks.append(samples)
                 chunks.append(np.zeros(int(sr * PARAGRAPH_PAUSE), dtype=np.float32))
             self._last_used = time.time()

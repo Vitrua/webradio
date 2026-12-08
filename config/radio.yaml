@@ -243,6 +243,15 @@ segments:
     items: [time, { news: world, count: 5 }, { news: lugano, count: 2 }, { news: italian_sport, count: 3 }, { news: anime, count: 2 }, { news: games, count: 2 },
             { news: pokemon, count: 1, chance: 0.66 }, { news: hololive, count: 1, chance: 0.66 }, sunset]
 
+  - name: Song corner               # every two hours, day and night: one song's story, then the song
+    announce_as: "the song corner"
+    days: all
+    at: { from: "00:25", to: "23:59", every: 120 }  # 00:25, 02:25 ... 22:25
+    timing: after_song
+    talk_over: 6                    # the song fades in under "and now, let's listen to it"
+    sting: "auto:songcorner"
+    items: [song_story]
+
   - name: Horror corner             # a creepypasta / nosleep-style story, the same one all night
     announce_as: "the horror corner"
     days: all

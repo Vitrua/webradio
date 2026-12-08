@@ -37,6 +37,9 @@ class Planner:
         self.writer = SegmentWriter(cfg, sources, self.state)
         self.jingles = Jingles(cfg, tts, self.data / "jingles")
         self.levels = Levels(cfg, nav, self.data / "levels.json")
+        if tts is not None:  # where the song corner's samples come from
+            tts.clip_source = lambda sid: (self._songs.get(sid) or {}).get("file") or (
+                self.nav.stream_url(sid) if self.nav else None)
         self.countdowns: list[dict] = []  # calendar events marked "radio countdown", refreshed while planning
         self._warming: asyncio.Task | None = None
         self._listening = True
@@ -262,7 +265,15 @@ class Planner:
                     t, under = last["end"], None
                 if seg:
                     t = seg["end"] + float(tr["gap_seconds"])
-            if not first and self.state.get("announce_after_block"):
+                    over = min(float(rule.get("talk_over") or 0), (seg["end"] - seg["start"]) - 2.0)
+                    if over > 0.5:  # the next song fades in under the end of the voice
+                        seg["end"] -= over
+                        seg["talk_over"] = round(over, 3)
+                        t = seg["end"]
+            featured = any(i["type"] == "song_story" for r, _, _ in slots for i in r["_items"])
+            if featured:  # the song corner's song comes right after it: no "coming up" in between
+                self.state.pop("announce_after_block", None)
+            elif not first and self.state.get("announce_after_block"):
                 t = await self._announce_after_block(t, listening)
             return t
 
@@ -390,6 +401,46 @@ class Planner:
         first = min(f[1] for f in found)
         return [(rule, t, key) for idx, t, key, rule in sorted(found, key=lambda f: (f[1], f[0])) if t == first]
 
+    # ---- the song corner's song -------------------------------------------------
+    async def _featured_song(self, t: float) -> dict | None:
+        """One of the next songs of the shuffle (so it still counts in the cycle), preferably one
+        Wikipedia has an article about, else one whose artist it knows."""
+        features = getattr(self.writer, "features", None)
+        local = self._local(t)
+        source = self.cfg.block_for(local.weekday(), local.hour * 60 + local.minute)["source"]
+        key = json.dumps(source, sort_keys=True)
+        try:
+            first = await self._pick_raw(source)  # makes sure the shuffle bag and song details are loaded
+        except Exception as e:
+            log.warning("song corner: %s", e)
+            return None
+        bag = self.state["bags"].get(key) or []
+        candidates = [first] + [self._songs[i] for i in bag[:FEATURED_CANDIDATES] if i in self._songs]
+        best, best_score = first, -1
+        for song in candidates:
+            score = 0
+            if features:
+                try:
+                    info = await features.song_info(song)
+                    score = 2 if info["lead"] else 1 if info["artist_lead"] else 0
+                except Exception as e:
+                    log.info("song corner lookup: %s", e)
+            if score > best_score:
+                best, best_score = song, score
+            if score == 2:
+                break
+        if best is not first:  # put the first pick back where it was, take the chosen one out
+            bag.insert(0, first["id"])
+            if best["id"] in bag:
+                bag.remove(best["id"])
+        try:
+            best = await self.levels.apply(best)
+        except Exception as e:
+            log.warning("levels: %s", e)
+        log.info("song corner: %s by %s (%s)", best["title"], best["artist"],
+                 ["no info", "artist info", "song article"][max(0, best_score)])
+        return best
+
     # ---- long segments spoken ahead of time ----------------------------------
     async def _warm_ahead(self, now: float) -> None:
         """A horror story takes minutes to speak: do it in the background a few hours before its first
@@ -469,6 +520,19 @@ class Planner:
     async def _segment(self, rule: dict, start: float, when: float, slot: str | None,
                        prev_song=None, next_song=None, upcoming=None, next_segment=None,
                        opening: dict | None = None) -> dict | None:
+        if any(i["type"] == "song_story" for i in rule["_items"]):
+            # the song corner: choose its song, tell its story, then play it right after
+            song = await self._featured_song(start)
+            if not song:
+                return None
+            seg = await self._segment_inner(rule, start, when, slot, prev_song, song, opening=opening)
+            self.state["queue"].insert(0, song)  # it plays next either way
+            return seg
+        return await self._segment_inner(rule, start, when, slot, prev_song, next_song, upcoming, next_segment, opening)
+
+    async def _segment_inner(self, rule: dict, start: float, when: float, slot: str | None,
+                             prev_song=None, next_song=None, upcoming=None, next_segment=None,
+                             opening: dict | None = None) -> dict | None:
         if rule.get("file") and not rule["_items"]:  # a plain audio file, e.g. a station ID jingle
             try:
                 path = await asyncio.to_thread(self.jingles.resolve, rule["file"])
@@ -728,6 +792,7 @@ class Planner:
 
 HOLD_BEFORE_DUCK = 90  # seconds: no "coming up" talk this close to an on-time segment
 WARM_AHEAD_HOURS = 3   # speak long stories this long before they air
+FEATURED_CANDIDATES = 15  # the song corner looks this far ahead in the shuffle for a song with a story
 
 
 def _created(song: dict) -> float:
