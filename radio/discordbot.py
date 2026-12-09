@@ -349,9 +349,8 @@ class DiscordInbox:
         due = next((x["due"] for x in self.planner.state.get("riddles", []) if x["id"] == q["riddle"]),
                    seg["start"] + 3600)
         m = await self.channel.send(
-            f"🧩 **Riddle:** {q['question']}\nReply to this message with your answer (or write `answer …`). "
-            f"Up to {MAX_GUESSES} guesses each; {RIDDLE_POINTS} points if you get it, +1 for the first. "
-            f"The answer is on air around {ts(due)} ({ts(due, 'R')}).")
+            f"🧩 **{seg.get('title') or 'Riddle'}**: {q['question']}\n"
+            f"Reply here with your answer. Solution on air at {ts(due)} ({ts(due, 'R')}).")
         self.state["riddles"][q["riddle"]] = {"post": m.id, "question": q["question"], "answer": q["answer"],
                                               "answers": q["answers"], "asked": time.time(), "guesses": []}
 
@@ -464,9 +463,9 @@ class DiscordInbox:
                     if res["any"] and self._part("quiz").get("on_air_results", True):
                         paras = self._results_lines(seg, res)
                         if paras:
-                            asyncio.create_task(self.planner.insert_after(
-                                q["tail"], [self.planner.writer._clean(p) for p in paras], title="🎯 Quiz results",
-                                voice=self.settings.get("voice") or None))
+                            asyncio.create_task(self.planner.insert_after(  # in the corner's own voice
+                                q["tail"], [self.planner.writer._clean(p) for p in paras], title=seg["title"],
+                                voice=q.get("voice") or None))
                 if key not in self.state["done"] and reveal + 1 <= now < reveal + 600:
                     self.state["done"][key] = now
                     changed = True
@@ -484,16 +483,11 @@ class DiscordInbox:
             self._save()
 
     def _announcement(self, seg: dict, first: float) -> str:
-        corner = seg["quiz"]["corner"]
-        what = {"Pokémon": "a **Pokémon** to guess", "anime": "an **anime** to guess", "manga": "a **manga** to guess",
-                "pop culture": "a **pop culture** mystery", "hololive": "a **hololive** member to guess",
-                "song": "a **song** to guess"}.get(corner, "a quiz")
-        n = len(seg["quiz"]["clues"])
-        song = (" You can keep guessing during the song that plays before the answer."
-                if seg["quiz"]["corner"] in ("Pokémon", "anime", "manga", "pop culture", "hololive") else "")
-        return (f"🎯 Quiz {ts(first, 'R')} on {self.cfg['station']['name']}: {what}! The clues start at "
-                f"{ts(first)}. Type your guesses here while they're on air: {n} clues, and the earlier you get "
-                f"it, the more points (up to {n + 1}). Up to {MAX_GUESSES} guesses each.{song}")
+        """'🎯 Who's That Pokémon? at 11:30 (in 5 minutes): guess here during the clues and the song!'"""
+        title = seg.get("title") or "Quiz"
+        during = " and the song" if seg["quiz"].get("tail") or seg["quiz"]["corner"] in (
+            "Pokémon", "anime", "manga", "pop culture", "hololive") else ""
+        return f"🎯 **{title}** at {ts(first)} ({ts(first, 'R')}): guess here during the clues{during}!"
 
     def _points(self, q: dict, t: float) -> tuple[int, int]:
         """(clues heard when the guess came, points for it)."""
@@ -574,19 +568,24 @@ class DiscordInbox:
         out = []
         if winners:
             w = winners[0]
-            args = {"name": w["name"], "station": st, "points": speech.num(w["points"]), "answer": q["answer"],
+            args = {"name": w["name"], "station": st, "answer": q["answer"],
                     "clues": speech.num(w["heard"]) + (" clue" if w["heard"] == 1 else " clues")}
-            key = ("quiz_res_song" if w.get("in_song") else "quiz_winner_first" if w["heard"] <= 2 else "quiz_winner")
-            out.append(P.pick(key, **args))
+            key = ("cheer_song" if w.get("in_song") else "cheer_early" if w["heard"] <= 2 else "cheer")
+            line = P.pick(key, **args)
             if len(winners) > 1:
-                out.append(P.pick("quiz_winner_others", others=_and([x["name"] for x in winners[1:]]), station=st))
+                line += " " + P.pick("cheer_others", others=_and([x["name"] for x in winners[1:]]), station=st)
+            out.append(line)
+        misses = []
         for m in res["missed"][:2]:
             guess = tidy(m["text"], 40).rstrip("?!.")
             guess = guess.title() if guess.islower() else guess
+            guess = re.sub(r"^(?:is it|it's|its|maybe|i think)\s+", "", guess, flags=re.I)
             if guess and len(guess.split()) <= 5:
-                out.append(P.pick("quiz_res_miss", name=m["name"], guess=guess, answer=q["answer"], station=st))
-        if res["missed"] and not winners:
-            out.insert(0, P.pick("quiz_res_nobody", answer=q["answer"], station=st))
+                misses.append(P.pick("tease_miss", name=m["name"], guess=guess, answer=q["answer"], station=st))
+        if misses and not winners:
+            misses[0] = P.pick("tease_nobody", answer=q["answer"], station=st) + " " + misses[0]
+        if misses:
+            out.append(" ".join(misses))
         # "Cutting it close! two points." -> "... Two points."
         return [re.sub(r"(^|[.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), x) for x in out]
 

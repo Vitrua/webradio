@@ -278,6 +278,8 @@ class SegmentWriter:
         if not line:
             return lines
         i = lines.index(reveal) + 1 if reveal in lines else max(1, len(lines) // 2)
+        if i < len(lines) and lines[i] == "[[results]]":
+            i += 1  # who got it on Discord first, then the joke
         return lines[:i] + [line] + lines[i:]
 
     def _place_quiz(self, quiz: dict | None, base: int, lines: list[str]) -> dict | None:

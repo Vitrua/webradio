@@ -261,8 +261,8 @@ class Planner:
         song = await self._take_song(block["source"])
         end = cursor + song["duration"]
         self._add_song(song, cursor, end)
-        gap = float(self.cfg["transitions"]["gap_seconds"])
-        t = end + gap
+        t = end + float(self.cfg["transitions"]["gap_seconds"])
+        gap = TIGHT_GAP  # the answer, the Discord results and the story flow as one
         parts = []
         for part in tail["parts"]:
             it = self._add({"kind": "segment", "start": t, "end": t + part["dur"], "file": part["file"],
@@ -277,6 +277,7 @@ class Planner:
             hq["reveal"] = round(first["start"] + (info["marks"][i] if i < len(info["marks"]) else 0), 2)
             hq["deadline"] = round(end - float(self.cfg["voice"].get("quiz_results_lead", 45)), 2)
             hq["tail"] = first["id"]
+            hq["voice"] = tail.get("voice") or ""
         log.info("corner '%s': song '%s', answer at %s", tail["title"], song["title"],
                  self._local(parts[0][0]["start"]).strftime("%H:%M:%S") if parts else "?")
         return t
@@ -298,7 +299,10 @@ class Planner:
         local = self._local(cursor)
         block = self.cfg.block_for(local.weekday(), local.hour * 60 + local.minute)
         if self.state.get("tail"):
-            return await self._play_tail(cursor, block)
+            t = await self._play_tail(cursor, block)
+            if self.state.get("announce_after_block"):
+                t = await self._announce_after_block(t, listening)
+            return t
         song = await self._take_song(block["source"])
         end = cursor + song["duration"]
         # look from where the last check stopped, so a time that fell inside a segment isn't missed
@@ -379,10 +383,14 @@ class Planner:
                         seg["talk_over"] = round(over, 3)
                         t = seg["end"]
             featured = any(i["type"] == "song_story" for r, _, _ in slots for i in r["_items"])
-            if featured or self.state.get("tail"):
-                # the song corner's song, or the song a guessing corner announced before its answer,
-                # comes right after it: no "coming up" in between
+            if featured:  # the song corner's song comes right after it: no "coming up" in between
                 self.state.pop("announce_after_block", None)
+            elif self.state.get("tail"):
+                # a guessing corner: its song, then its answer; "coming up" after all of that
+                cu = next((r for r in self.cfg["segments"] if any(i["type"] == "coming_up" for i in r["_items"])
+                           and r.get("every_songs")), None)
+                if cu is not None:
+                    self.state["announce_after_block"] = cu["name"]
             elif not first and self.state.get("announce_after_block"):
                 t = await self._announce_after_block(t, listening)
             return t
@@ -414,7 +422,7 @@ class Planner:
         riddle = None if hold else self._riddle_due(t)
         if riddle:  # the answer to the riddle asked an hour ago, at the first break after it's due
             rc = self.cfg.data.get("riddle") or {}
-            rule = {"name": "Riddle answer", "title": "🧩 Riddle answer", "_days": set(range(7)),
+            rule = {"name": "Riddle answer", "title": "Riddle Me This: the answer", "_days": set(range(7)),
                     "_items": [{"type": "riddle_answer", "riddle": riddle["id"],
                                 "ago": round((t - riddle["asked"]) / 60)}],
                     "sting": rc.get("sting", "auto:riddle"), "voice": rc.get("voice", ""), "talk_over": 0}
@@ -894,7 +902,7 @@ class Planner:
                 j = rest.index("[[results]]") if "[[results]]" in rest else len(rest)
                 b1, b2 = rest[:j], [p for p in rest[j + 1:] if p != "[[results]]"]
                 tail = {"rule": rule["name"], "title": rule.get("title") or rule["name"], "song": next_song["id"],
-                        "parts": []}
+                        "parts": [], "voice": rule.get("voice") or ""}
                 for k, part in enumerate((b1, b2)):
                     if not part:
                         continue
@@ -1050,8 +1058,10 @@ class Planner:
                 seg = {"kind": "segment", "file": path, "title": title, "artist": self.cfg["station"]["name"],
                        "text": plain(paragraphs), "id": secrets.token_hex(4), "inserted": True}
                 self._hand_over(ref, seg, nxt)
-                gap = float(self.cfg["transitions"]["gap_seconds"])
+                gap = TIGHT_GAP if ref.get("tail_of") else float(self.cfg["transitions"]["gap_seconds"])
                 seg.update(start=ref["end"] + gap, end=ref["end"] + gap + dur)
+                if ref.get("tail_of"):
+                    seg["tail_of"] = ref["tail_of"]
                 self.items.insert(idx, seg)
                 self._normalize(from_index=idx)
                 self.save()
@@ -1253,6 +1263,7 @@ NEWS_AHEAD = 30 * 60   # fetch the feeds of news due this soon
 FEATURED_CANDIDATES = 15  # the song corner looks this far ahead in the shuffle for a song with a story
 
 
+TIGHT_GAP = 0.15  # between the parts of one corner: no audible pause beyond the speaker's own
 BREAK_KINDS = {"pokemon_of_day", "anime_of_day", "popculture", "holo"}
 
 

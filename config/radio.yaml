@@ -205,7 +205,8 @@ segments:
 
   # ── daily features: same subject all day, new content at each of the three airings ──
   - name: Pokemon of the day
-    announce_as: "Pokémon of the day"
+    title: "Who's That Pokémon?"
+    announce_as: "Who's That Pokémon"
     days: all
     at: ["07:40", "11:30", "16:35", "20:05"]
     timing: after_song
@@ -214,7 +215,8 @@ segments:
     items: [pokemon_of_day]
 
   - name: Anime of the day          # anime one day, manga the next
-    announce_as: "anime of the day"
+    title: "Otaku Mystery"
+    announce_as: "Otaku Mystery"
     days: all
     at: ["09:45", "13:20", "17:15", "20:55"]
     timing: after_song
@@ -223,7 +225,8 @@ segments:
     items: [anime_of_day]
 
   - name: Pop culture corner        # game, film, cartoon, comic, band, J-pop, K-pop: one category per day
-    announce_as: "the pop culture corner"
+    title: "Pop Mystery Box"
+    announce_as: "the Pop Mystery Box"
     days: all
     at: ["10:40", "14:45", "19:20", "22:40"]
     timing: after_song
@@ -232,7 +235,8 @@ segments:
     items: [popculture]
 
   - name: Holo corner               # a hololive member of the day, birthdays, latest happenings, a headline
-    announce_as: "the holo corner"
+    title: "Guess the Holomem"
+    announce_as: "Guess the Holomem"
     days: all
     at: ["09:15", "11:45", "16:55", "19:50"]
     timing: after_song
@@ -267,7 +271,8 @@ segments:
             { news: pokemon, count: 1, chance: 0.66 }, { news: hololive, count: 1, chance: 0.66 }, sunset]
 
   - name: Song corner               # about every two hours, day and night
-    announce_as: "the song corner"
+    title: "Name That Tune"
+    announce_as: "Name That Tune"
     days: all
     at: ["00:20", "02:20", "04:20", "06:15", "08:20", "10:25", "12:20", "14:20", "16:20", "18:20", "20:20", "22:20"]
     timing: after_song
@@ -276,7 +281,8 @@ segments:
     items: [song_story]
 
   - name: Riddle                    # a riddle, said twice; the answer about an hour later (see riddle: below)
-    announce_as: "the riddle corner"
+    title: "Riddle Me This"
+    announce_as: "Riddle Me This"
     days: all
     at: ["10:10", "15:00", "18:50"]
     timing: after_song
@@ -285,7 +291,8 @@ segments:
     items: [riddle]
 
   - name: Horror corner             # a creepypasta / nosleep-style story, the same one all night
-    announce_as: "the horror corner"
+    title: "Tales After Dark"
+    announce_as: "Tales After Dark"
     days: all
     at: ["21:50", "23:20", "01:00", "02:40"]  # one story for the whole night; a new one each evening
     timing: after_song
