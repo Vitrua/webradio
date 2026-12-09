@@ -170,7 +170,12 @@ class Planner:
                     for r in self.state["riddles"]:
                         if r["answered"] == it["id"]:
                             r["answered"] = None
-            waiting = [it for it in later if it.get("inserted")]  # listener messages and requests stay
+            kept = {it.get("id") for it in self.items if it["start"] <= keep_until}
+            dropped = [it for it in dropped if not (it.get("tail_of") and it["tail_of"] in kept)]
+            # listener messages, requests, and the answer of a corner whose clues are already on air stay
+            waiting = [it for it in later if it.get("inserted") or (it.get("tail_of") and it["tail_of"] in kept)]
+            if self.state.get("tail") and self.state["tail"].get("head") not in kept:
+                self.state.pop("tail")  # the corner itself is planned again
             self.state["items"] = [it for it in self.items if it["start"] <= keep_until]
             for it in dropped:
                 if it.get("slot"):
@@ -245,6 +250,37 @@ class Planner:
         self.items.append(item)
         return item
 
+    async def _play_tail(self, cursor: float, block: dict) -> float:
+        """A guessing corner's song (the one it announced), then the answer and the rest of the corner."""
+        tail = self.state.pop("tail")
+        head = next((it for it in self.items if it.get("id") == tail.get("head")), None)
+        q = self.state["queue"]
+        k = next((i for i, x in enumerate(q) if x["id"] == tail["song"]), None)
+        if k:
+            q.insert(0, q.pop(k))
+        song = await self._take_song(block["source"])
+        end = cursor + song["duration"]
+        self._add_song(song, cursor, end)
+        gap = float(self.cfg["transitions"]["gap_seconds"])
+        t = end + gap
+        parts = []
+        for part in tail["parts"]:
+            it = self._add({"kind": "segment", "start": t, "end": t + part["dur"], "file": part["file"],
+                            "title": tail["title"], "artist": self.cfg["station"]["name"], "text": part["text"],
+                            "tail_of": tail.get("head")})
+            parts.append((it, part))
+            t = it["end"] + gap
+        if head is not None and head.get("quiz") and parts:
+            hq = head["quiz"]
+            first, info = parts[0]
+            i = int(hq.get("reveal_in_tail", 0))
+            hq["reveal"] = round(first["start"] + (info["marks"][i] if i < len(info["marks"]) else 0), 2)
+            hq["deadline"] = round(end - float(self.cfg["voice"].get("quiz_results_lead", 45)), 2)
+            hq["tail"] = first["id"]
+        log.info("corner '%s': song '%s', answer at %s", tail["title"], song["title"],
+                 self._local(parts[0][0]["start"]).strftime("%H:%M:%S") if parts else "?")
+        return t
+
     def _untalk(self, seg: dict) -> None:
         """Give a talk-over segment its full length back and take its tail off the next song."""
         over = float(seg.pop("talk_over", 0) or 0)
@@ -261,6 +297,8 @@ class Planner:
         tr = self.cfg["transitions"]
         local = self._local(cursor)
         block = self.cfg.block_for(local.weekday(), local.hour * 60 + local.minute)
+        if self.state.get("tail"):
+            return await self._play_tail(cursor, block)
         song = await self._take_song(block["source"])
         end = cursor + song["duration"]
         # look from where the last check stopped, so a time that fell inside a segment isn't missed
@@ -307,7 +345,14 @@ class Planner:
             t = seg_start
             self.state["slots_checked_until"] = max(T, seg_start) + 0.001
             first = True
-            for rule, slot_t, key in slots:
+            for n_slot, (rule, slot_t, key) in enumerate(slots):
+                if self.state.get("tail"):
+                    # a guessing corner's song and answer come first: the rest wait until after them
+                    later_slots = slots[n_slot:]
+                    for _, _, k in later_slots:
+                        self.state["fired"].pop(k, None)
+                    self.state["slots_checked_until"] = min(x[1] for x in later_slots) - 0.001
+                    break
                 # the first one says how it comes on air: cutting into the song, or late after it
                 opening = ({"mode": "duck" if under else "after_song", "start": self._local(t)}
                            if first and timing != "fade" else None)
@@ -327,13 +372,16 @@ class Planner:
                     t, under = last["end"], None
                 if seg:
                     t = seg["end"] + float(tr["gap_seconds"])
-                    over = min(float(rule.get("talk_over") or 0), (seg["end"] - seg["start"]) - 2.0)
+                    over = min(float(seg.pop("talk_over_wanted", 0) or rule.get("talk_over") or 0),
+                               (seg["end"] - seg["start"]) - 2.0)
                     if over > 0.5:  # the next song fades in under the end of the voice
                         seg["end"] -= over
                         seg["talk_over"] = round(over, 3)
                         t = seg["end"]
             featured = any(i["type"] == "song_story" for r, _, _ in slots for i in r["_items"])
-            if featured:  # the song corner's song comes right after it: no "coming up" in between
+            if featured or self.state.get("tail"):
+                # the song corner's song, or the song a guessing corner announced before its answer,
+                # comes right after it: no "coming up" in between
                 self.state.pop("announce_after_block", None)
             elif not first and self.state.get("announce_after_block"):
                 t = await self._announce_after_block(t, listening)
@@ -742,7 +790,7 @@ class Planner:
                     idx += 1
                 if idx < len(items) and items[idx]["kind"] == "song":
                     idx += 1
-            while idx < len(items) and items[idx].get("inserted"):
+            while idx < len(items) and (items[idx].get("inserted") or items[idx].get("tail_of")):
                 idx += 1
             fixed = [i for i in range(idx, len(items)) if items[i].get("fixed")]
             if fixed:  # everything after the insertion moves later: go after the on-time block instead
@@ -804,6 +852,14 @@ class Planner:
             seg = await self._segment_inner(rule, start, when, slot, prev_song, song, opening=opening)
             self.state["queue"].insert(0, song)  # it plays next either way
             return seg
+        if (any(i["type"] in BREAK_KINDS for i in rule["_items"]) and self.cfg["voice"].get("quiz_break", True)
+                and not self.state.get("tail")):
+            # a guessing corner: clues, then a song (time to guess, on Discord too), then the answer
+            local = self._local(start)
+            block = self.cfg.block_for(local.weekday(), local.hour * 60 + local.minute)
+            song = await self._take_song(block["source"])
+            self.state["queue"].insert(0, song)  # it plays right after the clues
+            return await self._segment_inner(rule, start, when, slot, prev_song, song, upcoming, next_segment, opening)
         return await self._segment_inner(rule, start, when, slot, prev_song, next_song, upcoming, next_segment, opening)
 
     async def _segment_inner(self, rule: dict, start: float, when: float, slot: str | None,
@@ -830,6 +886,25 @@ class Planner:
                 log.info("segment '%s' had nothing to say, skipped", rule["name"])
                 return None
             quiz = self.writer.quiz
+            tail = None
+            if "[[break]]" in paragraphs and next_song:
+                # the clues now; the answer and the rest after the song (rendered now, played then)
+                i = paragraphs.index("[[break]]")
+                rest = paragraphs[i + 1:]
+                j = rest.index("[[results]]") if "[[results]]" in rest else len(rest)
+                b1, b2 = rest[:j], [p for p in rest[j + 1:] if p != "[[results]]"]
+                tail = {"rule": rule["name"], "title": rule.get("title") or rule["name"], "song": next_song["id"],
+                        "parts": []}
+                for k, part in enumerate((b1, b2)):
+                    if not part:
+                        continue
+                    jing = None if k == 0 else {"sting": "", "bed": ""}
+                    f, d = await self.render(rule, part, jing)
+                    tail["parts"].append({"file": f, "dur": d, "text": plain(part), "marks": self._marks or
+                                          _estimate_marks(part, d)})
+                if quiz and quiz.get("reveal_par", -1) > i:
+                    quiz = dict(quiz, reveal_in_tail=quiz["reveal_par"] - i - 1)
+                paragraphs = paragraphs[:i]
             path = await self.render(rule, paragraphs)
         except Exception as e:
             log.error("segment '%s' failed: %s", rule["name"], e)
@@ -851,8 +926,14 @@ class Planner:
             seg["quiz"] = {"corner": quiz["corner"], "answers": quiz["answers"], "answer": quiz["answer"],
                            "artist": quiz.get("artist", ""), "parts": quiz.get("parts", False),
                            "riddle": quiz.get("riddle"), "question": quiz.get("question"),
-                           "clues": [round(at(i), 2) for i in quiz["clue_par"]],
-                           "reveal": round(at(quiz["reveal_par"]), 2)}
+                           "clues": [round(at(i), 2) for i in quiz["clue_par"] if i < len(paragraphs)],
+                           "reveal": round(at(quiz["reveal_par"]), 2) if "reveal_in_tail" not in quiz else None}
+            if "reveal_in_tail" in quiz:
+                seg["quiz"]["reveal_in_tail"] = quiz["reveal_in_tail"]
+        if tail:
+            seg["talk_over_wanted"] = float(self.cfg["voice"].get("quiz_break_talk_over", 7))
+            tail["head"] = seg["id"]
+            self.state["tail"] = tail
         return seg
 
     def _vcfg(self, rule: dict) -> dict:
@@ -935,7 +1016,7 @@ class Planner:
                    "text": plain(paragraphs), "id": secrets.token_hex(4), "inserted": True}
             if cur is not None:
                 idx = self.items.index(cur) + 1
-                while idx < len(self.items) and (self.items[idx].get("inserted") or
+                while idx < len(self.items) and (self.items[idx].get("inserted") or self.items[idx].get("tail_of") or
                                                  self.items[idx].get("title", "").startswith(title[:2])):
                     idx += 1  # after the messages already waiting, so they air in the order they came in
                 cur = self.items[idx - 1]
@@ -949,6 +1030,33 @@ class Planner:
             self.items.insert(idx, seg)
             self._normalize(from_index=idx)
             self.save()
+        log.info("'%s' on air at %s (%.0fs)", title, self._local(seg["start"]).strftime("%H:%M:%S"), dur)
+        return seg
+
+    async def insert_after(self, item_id: str, paragraphs: list[str], title: str, voice: str | None = None,
+                           sting: str = "") -> dict | None:
+        """A short segment right after a given item (the Discord results right after a corner's answer).
+        If that item is already over, it goes in after whatever is on air instead."""
+        path, dur = await self.render({"voice": voice}, paragraphs, {"sting": sting, "bed": ""})
+        async with self._lock:
+            ref = next((it for it in self.items if it.get("id") == item_id), None)
+            idx = self.items.index(ref) + 1 if ref is not None else None
+            nxt = self.items[idx] if idx is not None and idx < len(self.items) else None
+            if ref is None or ref["end"] < time.time() + 4 or (nxt is not None and nxt["start"] < time.time() + 4):
+                self._delete_file({"kind": "segment", "file": path})
+                fallback = True
+            else:
+                fallback = False
+                seg = {"kind": "segment", "file": path, "title": title, "artist": self.cfg["station"]["name"],
+                       "text": plain(paragraphs), "id": secrets.token_hex(4), "inserted": True}
+                self._hand_over(ref, seg, nxt)
+                gap = float(self.cfg["transitions"]["gap_seconds"])
+                seg.update(start=ref["end"] + gap, end=ref["end"] + gap + dur)
+                self.items.insert(idx, seg)
+                self._normalize(from_index=idx)
+                self.save()
+        if fallback:
+            return await self.insert_next(paragraphs, title, voice=voice, sting=sting)
         log.info("'%s' on air at %s (%.0fs)", title, self._local(seg["start"]).strftime("%H:%M:%S"), dur)
         return seg
 
@@ -1143,6 +1251,9 @@ HOLD_BEFORE_DUCK = 90  # seconds: no "coming up" talk this close to an on-time s
 WARM_AHEAD_HOURS = 3   # speak long stories this long before they air
 NEWS_AHEAD = 30 * 60   # fetch the feeds of news due this soon
 FEATURED_CANDIDATES = 15  # the song corner looks this far ahead in the shuffle for a song with a story
+
+
+BREAK_KINDS = {"pokemon_of_day", "anime_of_day", "popculture", "holo"}
 
 
 def _estimate_marks(paragraphs: list[str], total: float) -> list[float]:

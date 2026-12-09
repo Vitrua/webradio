@@ -204,7 +204,9 @@ def parse_audio(paragraph: str) -> str | None:
 def plain(paragraphs: list[str]) -> str:
     """Script text for the web page and logs."""
     return "\n".join("♪ (a few seconds of the song)" if parse_clip(p) else "🎤 (voice message)" if parse_audio(p)
-                      else _MARKED.sub(lambda m: m.group(2), split_voice(p)[1]) for p in paragraphs)
+                      else "♪ (a song)" if p == "[[break]]"
+                      else _MARKED.sub(lambda m: m.group(2), split_voice(p)[1])
+                      for p in paragraphs if p != "[[results]]")
 
 
 class Phrases:

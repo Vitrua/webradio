@@ -239,8 +239,9 @@ class Features:
 
     def _note_quiz(self, corner: str, answers: list[str], answer: str, q: list[str], n: int, parts: bool = False) -> None:
         """Remember the guessing game just written (for the Discord quiz): q is what _quiz returned."""
+        reveal = q[-2] if q[-1] == RESULTS else q[-1]
         self.quiz = {"corner": corner, "answers": [x for x in answers if x], "answer": answer,
-                     "clues": q[1:1 + n], "reveal": q[-1], "parts": parts}
+                     "clues": q[1:1 + n], "reveal": reveal, "parts": parts}
 
     async def _get(self, url: str, **params) -> dict:
         async with self._s().get(url, params=params or None) as r:
@@ -942,9 +943,12 @@ class Features:
         out.append(P.pick("song_sample_intro", **a))
         out.append(speech.clip_marker(song["id"], start, SAMPLE_SECONDS))
         out.append(P.pick("song_sample_suspense", **a))
+        more = P.pick("song_suspense_more", **a)
+        out.append(more + " " + P.pick("song_suspense_last", **a))
         out.append(P.pick("song_reveal", **a))
         self.quiz = {"corner": "song", "answers": [title], "answer": f"{title} by {song['artist']}",
-                     "artist": song["artist"], "clues": out[2:2 + len(clues)] + [out[-3]], "reveal": out[-1]}
+                     "artist": song["artist"], "clues": out[2:2 + len(clues)] + [x for x in out if x.startswith("[[clip:")][:1],
+                     "reveal": out[-1]}
         # ---- the story (what the clues already told isn't told again)
         if info["lead"]:
             rest = info["lead"][1:3] if "lead" in used else info["lead"][:3]
@@ -1269,9 +1273,14 @@ def _quiz(P, corner: str, clues: list[str], a: dict) -> list[str]:
     out = [P.pick(f"quiz_intro_{corner}", **a)]
     for lead, clue in zip(leads, clues):
         out.append(_led(P, lead, clue))
-    out.append(P.pick("quiz_suspense", **a))
-    out.append(P.pick(f"quiz_reveal_{corner}", **a))
+    # a song before the answer: the writer fills in the song ("[[breakline]]"), the planner splits the
+    # corner there ("[[break]]"), and the Discord results go right after the reveal ("[[results]]")
+    out += [BREAK_LINE, BREAK, P.pick(f"quiz_back_{corner}", **a), P.pick(f"quiz_reveal_{corner}", **a), RESULTS]
     return out
+
+
+BREAK_LINE, BREAK, RESULTS = "[[breakline]]", "[[break]]", "[[results]]"
+MARKERS = (BREAK_LINE, BREAK, RESULTS)
 
 
 _DET = r"(?:\b(?:these|those|the|a|an|this|that)\s+)?"

@@ -89,12 +89,13 @@ class DiscordInbox:
         self.client = None
         self.channel = None
         self.guesses: dict[str, list[dict]] = {}
+        self._pending: dict[str, dict] = {}  # a corner's scored quiz, posted once the answer is on air
         self.requests: dict[int, list[float]] = {}  # user -> times of their requests (rate limit)
         try:
             self.state = json.loads(self.state_file.read_text())
         except Exception:
             self.state = {}
-        for k in ("announced", "done", "scores", "riddles"):
+        for k in ("announced", "done", "scores", "riddles", "scored"):
             self.state.setdefault(k, {})
 
     @property
@@ -314,7 +315,8 @@ class DiscordInbox:
             q = it["quiz"]
             if q["corner"].startswith("riddle"):
                 continue
-            if q["clues"] and q["clues"][0] - GUESS_EARLY <= now <= q["reveal"]:
+            end = q.get("deadline") or q.get("reveal") or float("inf")
+            if q["clues"] and q["clues"][0] - GUESS_EARLY <= now <= max(end, q.get("reveal") or end):
                 return it
         return None
 
@@ -404,6 +406,10 @@ class DiscordInbox:
 
     async def _guess(self, msg, seg: dict, text: str) -> None:
         key = self._quiz_key(seg)
+        q = seg["quiz"]
+        if q.get("deadline") and time.time() > q["deadline"]:
+            await msg.add_reaction("⏰")  # the answer is about to be said: too late for this one
+            return
         mine = [g for g in self.guesses.get(key, []) if g["uid"] == msg.author.id]
         if len(mine) >= MAX_GUESSES:
             await msg.add_reaction("✋")
@@ -442,15 +448,36 @@ class DiscordInbox:
                     changed = True
                 continue
             first = q["clues"][0] if q["clues"] else seg["start"]
-            if key not in self.state["announced"] and now < q["reveal"] and first - now <= ahead:
+            reveal = q.get("reveal") or float("inf")  # a corner's answer is planned with its song
+            if key not in self.state["announced"] and now < reveal and first - now <= ahead:
                 self.state["announced"][key] = now
                 changed = True
                 await self.channel.send(self._announcement(seg, first))
-            if key not in self.state["done"] and q["reveal"] + 1 <= now < q["reveal"] + 600:
+            if q.get("tail"):
+                # guesses close a little before the song ends: the speaker's lines about them are
+                # made in time to follow the answer
+                if key not in self.state["scored"] and q["deadline"] <= now < reveal + 600:
+                    self.state["scored"][key] = now
+                    changed = True
+                    res = self._score(seg, key)
+                    self._pending[key] = res
+                    if res["any"] and self._part("quiz").get("on_air_results", True):
+                        paras = self._results_lines(seg, res)
+                        if paras:
+                            asyncio.create_task(self.planner.insert_after(
+                                q["tail"], [self.planner.writer._clean(p) for p in paras], title="🎯 Quiz results",
+                                voice=self.settings.get("voice") or None))
+                if key not in self.state["done"] and reveal + 1 <= now < reveal + 600:
+                    self.state["done"][key] = now
+                    changed = True
+                    res = self._pending.pop(key, None) or self._score(seg, key)
+                    await self._post_results(seg, res)
+                continue
+            if key not in self.state["done"] and reveal + 1 <= now < reveal + 600:
                 self.state["done"][key] = now
                 changed = True
                 await self._results(seg, key)
-        for k in ("announced", "done"):
+        for k in ("announced", "done", "scored"):
             for old in [x for x, t in self.state[k].items() if t < now - 3 * 86400]:
                 del self.state[k][old]
         if changed:
@@ -462,19 +489,22 @@ class DiscordInbox:
                 "pop culture": "a **pop culture** mystery", "hololive": "a **hololive** member to guess",
                 "song": "a **song** to guess"}.get(corner, "a quiz")
         n = len(seg["quiz"]["clues"])
+        song = (" You can keep guessing during the song that plays before the answer."
+                if seg["quiz"]["corner"] in ("Pokémon", "anime", "manga", "pop culture", "hololive") else "")
         return (f"🎯 Quiz {ts(first, 'R')} on {self.cfg['station']['name']}: {what}! The clues start at "
                 f"{ts(first)}. Type your guesses here while they're on air: {n} clues, and the earlier you get "
-                f"it, the more points (up to {n + 1}). Up to {MAX_GUESSES} guesses each.")
+                f"it, the more points (up to {n + 1}). Up to {MAX_GUESSES} guesses each.{song}")
 
     def _points(self, q: dict, t: float) -> tuple[int, int]:
         """(clues heard when the guess came, points for it)."""
         heard = max(1, sum(1 for c in q["clues"] if c <= t))
         return heard, max(1, len(q["clues"]) - heard + 1)
 
-    async def _results(self, seg: dict, key: str) -> None:
+    def _score(self, seg: dict, key: str) -> dict:
+        """Who got it, who didn't (and with what), points on the scoreboard."""
         q = seg["quiz"]
         guesses = self.guesses.pop(key, [])
-        winners, artist_only, seen = [], [], set()
+        winners, artist_only, seen, marks = [], [], set(), []
         for g in sorted(guesses, key=lambda g: g["t"]):
             mark = "❌"
             if g["uid"] in seen:
@@ -482,18 +512,21 @@ class DiscordInbox:
             elif guess_matches(g["text"], q["answers"], q.get("parts", False)):
                 seen.add(g["uid"])
                 heard, pts = self._points(q, g["t"])
-                winners.append({**g, "heard": heard, "points": pts + (1 if not winners else 0)})
+                winners.append({**g, "heard": heard, "points": pts + (1 if not winners else 0),
+                                "in_song": bool(q["clues"]) and g["t"] > q["clues"][-1] + 20 and bool(q.get("tail"))})
                 mark = "✅"
             elif q["corner"] == "song" and q.get("artist") and guess_matches(g["text"], [q["artist"]], True):
                 artist_only.append({**g, "points": 1})
                 mark = "🎤"
-            try:
-                await g["msg"].add_reaction(mark)
-            except Exception:
-                pass
+            marks.append((g, mark))
         # someone who first got the artist and later the title only counts once, with the title
         artist_only = [a for i, a in enumerate(artist_only) if a["uid"] not in seen
                        and a["uid"] not in [x["uid"] for x in artist_only[:i]]]
+        right = seen | {a["uid"] for a in artist_only}
+        missed = {}
+        for g in guesses:  # each person's last wrong guess, for "Anna said Raichu"
+            if g["uid"] not in right:
+                missed[g["uid"]] = g
         month = datetime.now(self.cfg.tz).strftime("%Y-%m")
         board = self.state["scores"].setdefault(month, {})
         for w in winners + artist_only:
@@ -501,17 +534,29 @@ class DiscordInbox:
             e["name"] = w["name"]
             e["points"] += w["points"]
             e["wins"] += 1 if w in winners else 0
-        await self._champion_of_last_month(month)
-        # in the channel
+        return {"winners": winners, "artist_only": artist_only, "missed": list(missed.values()), "marks": marks,
+                "any": bool(guesses), "month": month}
+
+    async def _post_results(self, seg: dict, res: dict) -> None:
+        """In the channel, once the answer has been said on air."""
+        q = seg["quiz"]
+        for g, mark in res["marks"]:
+            try:
+                await g["msg"].add_reaction(mark)
+            except Exception:
+                pass
+        await self._champion_of_last_month(res["month"])
+        winners, artist_only = res["winners"], res["artist_only"]
         lines = [f"🎯 It was **{q['answer']}**!"]
         if winners:
             medals = ["🥇", "🥈", "🥉"]
-            lines.append(" · ".join(f"{medals[i] if i < 3 else '✅'} {w['name']} after {w['heard']} "
-                                    f"clue{'s' if w['heard'] > 1 else ''} (+{w['points']})"
-                                    for i, w in enumerate(winners)))
+            lines.append(" · ".join(f"{medals[i] if i < 3 else '✅'} {w['name']} "
+                                    + ("during the song" if w.get("in_song") else
+                                       f"after {w['heard']} clue{'s' if w['heard'] > 1 else ''}")
+                                    + f" (+{w['points']})" for i, w in enumerate(winners)))
         if artist_only:
             lines.append("🎤 Right artist: " + ", ".join(f"{a['name']} (+1)" for a in artist_only))
-        if guesses and not winners and not artist_only:
+        if res["any"] and not winners and not artist_only:
             lines.append("Nobody got it this time!")
         if winners or artist_only:
             lines.append(self._scoreboard(short=True))
@@ -519,17 +564,38 @@ class DiscordInbox:
             await self.channel.send("\n".join(lines))
         except Exception as e:
             log.warning("discord: quiz results: %s", e)
-        # on air
-        if winners and self._part("quiz").get("on_air_results", True):
-            P = self.planner.writer.phrases()
+
+    def _results_lines(self, seg: dict, res: dict) -> list[str]:
+        """What the speaker says about the Discord guesses: the winners, and who missed with what."""
+        P = self.planner.writer.phrases()
+        q = seg["quiz"]
+        st = self.cfg["station"]["name"]
+        winners = res["winners"]
+        out = []
+        if winners:
             w = winners[0]
-            args = {"name": w["name"], "station": self.cfg["station"]["name"],
-                    "clues": speech.num(w["heard"]) + (" clue" if w["heard"] == 1 else " clues"),
-                    "points": speech.num(w["points"]),
-                    "others": _and([x["name"] for x in winners[1:]])}
-            paras = [P.pick("quiz_winner_first" if w["heard"] <= 2 else "quiz_winner", **args)]
+            args = {"name": w["name"], "station": st, "points": speech.num(w["points"]), "answer": q["answer"],
+                    "clues": speech.num(w["heard"]) + (" clue" if w["heard"] == 1 else " clues")}
+            key = ("quiz_res_song" if w.get("in_song") else "quiz_winner_first" if w["heard"] <= 2 else "quiz_winner")
+            out.append(P.pick(key, **args))
             if len(winners) > 1:
-                paras.append(P.pick("quiz_winner_others", **args))
+                out.append(P.pick("quiz_winner_others", others=_and([x["name"] for x in winners[1:]]), station=st))
+        for m in res["missed"][:2]:
+            guess = tidy(m["text"], 40).rstrip("?!.")
+            guess = guess.title() if guess.islower() else guess
+            if guess and len(guess.split()) <= 5:
+                out.append(P.pick("quiz_res_miss", name=m["name"], guess=guess, answer=q["answer"], station=st))
+        if res["missed"] and not winners:
+            out.insert(0, P.pick("quiz_res_nobody", answer=q["answer"], station=st))
+        # "Cutting it close! two points." -> "... Two points."
+        return [re.sub(r"(^|[.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), x) for x in out]
+
+    async def _results(self, seg: dict, key: str) -> None:
+        """A quiz without a song before the answer (the song corner): score, post, and say it after."""
+        res = self._score(seg, key)
+        await self._post_results(seg, res)
+        if res["winners"] and self._part("quiz").get("on_air_results", True):
+            paras = self._results_lines(seg, res)
             await self.planner.insert_next([self.planner.writer._clean(p) for p in paras], title="🎯 Quiz results",
                                            voice=self.settings.get("voice") or None, sting="")
 

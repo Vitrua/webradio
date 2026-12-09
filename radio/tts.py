@@ -198,6 +198,8 @@ class TTS:
             starts, pos = [], 0
             for p in paragraphs:
                 starts.append(pos)
+                if p in ("[[break]]", "[[results]]"):  # where a corner is split (a preview reads straight on)
+                    continue
                 clip = parse_clip(p)
                 rec = parse_audio(p)
                 if clip:  # a few seconds of a song, between the words

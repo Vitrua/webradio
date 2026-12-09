@@ -36,6 +36,8 @@ voice:
   threads: 0                   # 0 = from the container's 'cpus' (1.5 -> 2 threads)
   wit: 0.5                     # how often the speaker slips in a pun or a joke when there's a chance (0 = never, 1 = always)
   max_quips: 2                 # at most this many jokes in one segment (never after the news)
+  quiz_break: true             # Pokémon, anime, pop and holo corners: clues, a song, then the answer
+  quiz_results_lead: 45        # Discord guesses close this many seconds before that song ends
 
 units:
   temperature: celsius         # or fahrenheit

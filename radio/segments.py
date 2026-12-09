@@ -233,6 +233,15 @@ class SegmentWriter:
                 if quiz:
                     quiz["clue_par"] = [i + 1 for i in quiz["clue_par"]]
                     quiz["reveal_par"] += 1
+        if "[[breakline]]" in paragraphs:
+            # a corner's song before the answer: say which song it is (no song: no break)
+            if next_song:
+                line = P.pick("quiz_break", title=self._title(next_song), artist=self._artist(next_song), **ctx)
+            else:
+                line = P.pick("quiz_suspense", **ctx)
+            paragraphs = [line if p == "[[breakline]]" else p for p in paragraphs]
+            if not next_song:
+                paragraphs = ["" if p in ("[[break]]", "[[results]]") else p for p in paragraphs]
         keep = [i for i, p in enumerate(paragraphs) if p and speech.split_voice(p)[1].strip()]
         paragraphs = [self._clean(paragraphs[i]) for i in keep]
         if not content:
@@ -283,8 +292,8 @@ class SegmentWriter:
 
     @staticmethod
     def _clean(p: str) -> str:
-        if speech.parse_clip(p) or speech.parse_audio(p):  # a song sample or a recording, not words
-            return p
+        if speech.parse_clip(p) or speech.parse_audio(p) or p in ("[[break]]", "[[results]]"):
+            return p  # a song sample, a recording, or where the planner splits a corner
         voice, text = speech.split_voice(p)
         if voice is None:
             return speech.clean(text)
