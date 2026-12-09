@@ -28,6 +28,9 @@ def _cond(code) -> str:
 
 log = logging.getLogger("radio.segments")
 ON_TIME_CHANCE = 0.4
+LATE_CHANCE = 0.25       # how often a segment that waited for the song says it's a few minutes late
+LATE_CHANCE_LONG = 0.6   # ... when it's ten minutes or more
+PLAIN_CHANCE = 0.5       # otherwise, how often it opens with a plain "here's ..." line
 SONGS_IN_COMMON_CHANCE = 0.6
 
 
@@ -95,6 +98,15 @@ class SegmentWriter:
                     paragraphs.append(f"{line} {q}".strip())
                 elif kind == "time":
                     paragraphs.append(P.pick("time", **ctx))
+                elif kind == "time_signal":
+                    # the time at the moment it's said: after the chime, a few seconds into the segment
+                    start = opening["start"] if opening else when
+                    at = start + timedelta(seconds=float(item.get("lead_seconds", 4)))
+                    targs = {**self._ctx(at), "station": ctx["station"]}
+                    key = "time_signal_hour" if at.minute == 0 else "time_signal"
+                    line = P.pick(key, **targs)
+                    paragraphs.append(line[:1].upper() + line[1:])
+                    content += 1
                 elif kind == "station_id":
                     paragraphs.append(P.pick("station_id", **ctx))
                 elif kind == "text":
@@ -225,7 +237,7 @@ class SegmentWriter:
                     log.warning("segment '%s': unknown block type '%s'", rule["name"], kind)
             except Exception as e:
                 log.warning("segment '%s': block '%s' failed: %s", rule["name"], kind, e)
-        if opening and content:
+        if opening and content and not any(i["type"] == "time_signal" for i in rule["_items"]):
             line = self._opening(P, rule, when, opening, ctx, says_time=any(
                 i["type"] in ("greeting", "time") for i in rule["_items"]))
             if line:
@@ -278,6 +290,8 @@ class SegmentWriter:
         if not line:
             return lines
         i = lines.index(reveal) + 1 if reveal in lines else max(1, len(lines) // 2)
+        if "[[break]]" in lines and lines.index("[[break]]") >= i:
+            i = lines.index("[[break]]") + 2  # answer before the song: the joke after it, after "that was…"
         if i < len(lines) and lines[i] == "[[results]]":
             i += 1  # who got it on Discord first, then the joke
         return lines[:i] + [line] + lines[i:]
@@ -331,9 +345,12 @@ class SegmentWriter:
             return P.pick("opening_interrupt" + suffix, **args)
         late = int((opening["start"] - when).total_seconds() // 60)
         if late >= 1:
-            args["late"] = "a minute" if late == 1 else speech.duration(late)
-            args["late_adj"] = "one-minute" if late == 1 else (speech.num(late) + "-minute" if late < 60 else "long")
-            return P.pick("opening_late" + suffix, **args)
+            # waiting for the song to end is normal: say so only now and then (more often when it's long)
+            if random.random() < (LATE_CHANCE_LONG if late >= 10 else LATE_CHANCE):
+                args["late"] = "a minute" if late == 1 else speech.duration(late)
+                args["late_adj"] = "one-minute" if late == 1 else (speech.num(late) + "-minute" if late < 60 else "long")
+                return P.pick("opening_late" + suffix, **args)
+            return P.pick("opening_plain" + suffix, **args) if random.random() < PLAIN_CHANCE else ""
         if random.random() < ON_TIME_CHANCE:
             return P.pick("opening_on_time" + suffix, **args)
         return ""

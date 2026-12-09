@@ -34,7 +34,7 @@ def day_schedule(cfg, day) -> dict:
     wd = day.weekday()
     events = []
     for rule in cfg["segments"]:
-        if wd not in rule["_days"]:
+        if wd not in rule["_days"] or rule.get("in_schedule") is False:
             continue
         for minute in rule["_at"]:
             events.append({"minute": minute, "kind": "segment", "name": rule["name"],

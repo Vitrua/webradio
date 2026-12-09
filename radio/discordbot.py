@@ -485,8 +485,7 @@ class DiscordInbox:
     def _announcement(self, seg: dict, first: float) -> str:
         """'🎯 Who's That Pokémon? at 11:30 (in 5 minutes): guess here during the clues and the song!'"""
         title = seg.get("title") or "Quiz"
-        during = " and the song" if seg["quiz"].get("tail") or seg["quiz"]["corner"] in (
-            "Pokémon", "anime", "manga", "pop culture", "hololive") else ""
+        during = " and the song" if "reveal_in_tail" in seg["quiz"] else ""  # the answer comes after a song
         return f"🎯 **{title}** at {ts(first)} ({ts(first, 'R')}): guess here during the clues{during}!"
 
     def _points(self, q: dict, t: float) -> tuple[int, int]:
@@ -575,6 +574,8 @@ class DiscordInbox:
             if len(winners) > 1:
                 line += " " + P.pick("cheer_others", others=_and([x["name"] for x in winners[1:]]), station=st)
             out.append(line)
+        for a_ in res["artist_only"][:1]:
+            out.append(P.pick("tease_artist", name=a_["name"], station=st))
         misses = []
         for m in res["missed"][:2]:
             guess = tidy(m["text"], 40).rstrip("?!.")

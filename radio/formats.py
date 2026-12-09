@@ -949,6 +949,10 @@ class Features:
         self.quiz = {"corner": "song", "answers": [title], "answer": f"{title} by {song['artist']}",
                      "artist": song["artist"], "clues": out[2:2 + len(clues)] + [x for x in out if x.startswith("[[clip:")][:1],
                      "reveal": out[-1]}
+        # ---- the song itself, then (after it) the story and who guessed it on Discord
+        out.append(P.pick("song_corner_listen", **a))
+        out.append(BREAK)
+        out.append(P.pick("song_back", **a))
         # ---- the story (what the clues already told isn't told again)
         if info["lead"]:
             rest = info["lead"][1:3] if "lead" in used else info["lead"][:3]
@@ -974,7 +978,8 @@ class Features:
             out += _facts(P, more, "song_corner_artist_fact", a)
         if not info["lead"] and not info["facts"] and not info["artist_lead"]:
             out.append(P.pick("song_corner_noinfo", **a))
-        out.append(P.pick("song_corner_listen", **a))
+        out.append(RESULTS)
+        out.append(P.pick("song_close", **a))
         return [x[:1].upper() + x[1:] if x and not x.startswith("[[") else x for x in out]
 
     # ---- Riddle corner ----------------------------------------------------

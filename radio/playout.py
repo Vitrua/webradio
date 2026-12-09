@@ -273,9 +273,12 @@ class Planner:
         if head is not None and head.get("quiz") and parts:
             hq = head["quiz"]
             first, info = parts[0]
-            i = int(hq.get("reveal_in_tail", 0))
-            hq["reveal"] = round(first["start"] + (info["marks"][i] if i < len(info["marks"]) else 0), 2)
-            hq["deadline"] = round(end - float(self.cfg["voice"].get("quiz_results_lead", 45)), 2)
+            if "reveal_in_tail" in hq:  # the answer after the song: guesses until shortly before it ends
+                i = int(hq["reveal_in_tail"])
+                hq["reveal"] = round(first["start"] + (info["marks"][i] if i < len(info["marks"]) else 0), 2)
+                hq["deadline"] = round(end - float(self.cfg["voice"].get("quiz_results_lead", 45)), 2)
+            else:  # Name That Tune: the title comes before the song; who got it, after it
+                hq["deadline"] = hq["reveal"]
             hq["tail"] = first["id"]
             hq["voice"] = tail.get("voice") or ""
         log.info("corner '%s': song '%s', answer at %s", tail["title"], song["title"],
@@ -383,14 +386,14 @@ class Planner:
                         seg["talk_over"] = round(over, 3)
                         t = seg["end"]
             featured = any(i["type"] == "song_story" for r, _, _ in slots for i in r["_items"])
-            if featured:  # the song corner's song comes right after it: no "coming up" in between
-                self.state.pop("announce_after_block", None)
-            elif self.state.get("tail"):
+            if self.state.get("tail"):
                 # a guessing corner: its song, then its answer; "coming up" after all of that
                 cu = next((r for r in self.cfg["segments"] if any(i["type"] == "coming_up" for i in r["_items"])
                            and r.get("every_songs")), None)
                 if cu is not None:
                     self.state["announce_after_block"] = cu["name"]
+            elif featured:  # the song corner's song comes right after it: no "coming up" in between
+                self.state.pop("announce_after_block", None)
             elif not first and self.state.get("announce_after_block"):
                 t = await self._announce_after_block(t, listening)
             return t

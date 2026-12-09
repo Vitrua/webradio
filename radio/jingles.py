@@ -662,6 +662,16 @@ def _discord():
     return m.buf, 0
 
 
+def _timesignal():
+    """~1.6 s: the hourly time check: three bright chime pips going up, and a soft chord under the last."""
+    m = Mix(1.8)
+    for i, n in enumerate([76, 79, 84]):
+        m.add(glock(hz(n), 0.9), i * 0.22, 0.55, pan=-0.2 + 0.2 * i)
+    for n in (60, 64, 67, 72):
+        m.add(music_box(hz(n), 1.2), 0.44, 0.18)
+    return m.buf, 0
+
+
 def _riddle():
     """~2.8 s: a curious question in music: a tiptoeing music-box figure that climbs and stops on an
     unresolved note, with a glockenspiel 'hmm?' on top."""
@@ -682,7 +692,7 @@ def _riddle():
 COMPOSE = {"news": _news, "upnext": _upnext, "sports": _sports, "station_id": _station_id,
            "pokemon": _pokemon, "anime": _anime, "popculture": _popculture, "holo": _holo, "kugo": _kugo,
            "alarm": _alarm, "countdown": _countdown, "horror": _horror,
-           "songcorner": _songcorner, "discord": _discord, "riddle": _riddle}
+           "songcorner": _songcorner, "discord": _discord, "riddle": _riddle, "timesignal": _timesignal}
 
 
 def _master(buf: np.ndarray, out: str, target: float = -16.0) -> None:

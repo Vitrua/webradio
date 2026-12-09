@@ -154,6 +154,19 @@ segments:
   #   09  Kugo 09:00 · holo 09:15 · news 09:30 · anime 09:45  21  country overview 21:10 · evening outlook 21:25 · horror 21:50
   #   10  riddle 10:10 · song corner 10:25 · pop 10:40        22  song corner 22:20 · pop 22:40
   #   11  local news 11:00 · Kugo 11:15 · Pokémon 11:30 · holo 11:45   23  Kugo 23:00 · horror 23:20 · night weather 23:50
+  - name: Time signal               # every hour, after the song that's playing: "It's 14:02, you're listening to..."
+    title: "Time check"
+    announce_as: "the time check"
+    days: all
+    at: ["00:00", "01:00", "02:00", "03:00", "04:00", "06:00", "07:00", "09:00", "10:00", "11:00", "12:00",
+         "13:00", "14:00", "15:00", "16:00", "17:00", "18:00", "19:00", "20:00", "21:00", "22:00", "23:00"]   # not 05:00 and 08:00: the morning news gives the time then
+    timing: after_song              # waits for the song to end; says the time it really is when it speaks
+    voice: "af_heart"
+    sting: "auto:timesignal"
+    talk_over: 2                    # the next song starts under its last words
+    in_schedule: false              # not listed hour by hour on the web page
+    items: [time_signal]            # it comes first if another segment is due at the same moment
+
   - name: Morning news              # 05:00, 05:45, 06:30, 07:15, 08:00, 08:45, 09:30
     announce_as: "the morning news"
     days: all
