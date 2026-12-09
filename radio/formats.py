@@ -943,6 +943,8 @@ class Features:
         out.append(P.pick("song_sample_intro", **a))
         out.append(speech.clip_marker(song["id"], start, SAMPLE_SECONDS))
         out.append(P.pick("song_sample_suspense", **a))
+        out.append(P.pick("song_think", **a))   # then a few seconds of ticking: time to think, and to type
+        out.append("[[jingle:think]]")
         more = P.pick("song_suspense_more", **a)
         out.append(more + " " + P.pick("song_suspense_last", **a))
         out.append(P.pick("song_reveal", **a))

@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .segments import SegmentWriter, mark_seen
+from . import speech
 from .speech import plain, split_voice
 from .jingles import Jingles, audio_seconds
 from .levels import Levels
@@ -311,7 +312,9 @@ class Planner:
         # look from where the last check stopped, so a time that fell inside a segment isn't missed
         since = float(self.state.get("slots_checked_until") or cursor)
         slots = self._slots_between(min(since, cursor), end)
-        self.state["slots_checked_until"] = end
+        # only the earliest due time comes back: the next look starts just after it, so a second
+        # segment due later in the same stretch isn't skipped (it follows at the next break)
+        self.state["slots_checked_until"] = slots[0][1] + 0.001 if slots else end
 
         for _, _, key in slots:
             self.state["fired"][key] = time.time()
@@ -350,7 +353,7 @@ class Planner:
                 self._add_song(song, cursor, end)
                 seg_start, prev = end, song
             t = seg_start
-            self.state["slots_checked_until"] = max(T, seg_start) + 0.001
+            self.state["slots_checked_until"] = T + 0.001  # anything due after T is found next time
             first = True
             for n_slot, (rule, slot_t, key) in enumerate(slots):
                 if self.state.get("tail"):
@@ -965,7 +968,14 @@ class Planner:
         jingles = dict(jingles)
         for k in ("sting", "bed"):
             if jingles.get(k):
-                jingles[k] = await asyncio.to_thread(self.jingles.resolve, jingles[k])
+                try:
+                    jingles[k] = await asyncio.to_thread(self.jingles.resolve, jingles[k])
+                except Exception as e:  # a missing jingle never costs the whole segment
+                    log.warning("jingle %s: %s; the segment goes without it", jingles[k], e)
+                    jingles[k] = ""
+        # "[[jingle:think]]" in the text: a generated jingle played between the words
+        paragraphs = [speech.audio_marker(await asyncio.to_thread(self.jingles.resolve, "auto:" + p[9:-2]))
+                      if p.startswith("[[jingle:") else p for p in paragraphs]
         out = str(self.data / "segments" / f"{secrets.token_hex(6)}.wav")
         dur = await asyncio.to_thread(self.tts.render, paragraphs, out, vcfg, jingles)
         marks = getattr(self.tts, "marks", None)

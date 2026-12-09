@@ -5,6 +5,7 @@ import hashlib
 import logging
 import math
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -198,16 +199,27 @@ class TTS:
             starts, pos = [], 0
             for p in paragraphs:
                 starts.append(pos)
-                if p in ("[[break]]", "[[results]]"):  # where a corner is split (a preview reads straight on)
+                if p in ("[[break]]", "[[results]]") or p.startswith("[[jingle:"):  # handled by the planner
                     continue
                 clip = parse_clip(p)
                 rec = parse_audio(p)
-                if clip:  # a few seconds of a song, between the words
-                    samples = self._clip(*clip, sr)
-                elif rec:  # a whole recording, e.g. a listener's voice message
-                    samples = self._decode(rec, 0.0, MAX_RECORDING, sr, VOICE_RMS)
-                else:
-                    samples, sr = self._speak(k, p, vcfg, styles)
+                try:
+                    if clip:  # a few seconds of a song, between the words
+                        samples = self._clip(*clip, sr)
+                    elif rec:  # a whole recording, e.g. a listener's voice message
+                        samples = self._decode(rec, 0.0, MAX_RECORDING, sr, VOICE_RMS)
+                    else:
+                        samples, sr = self._speak(k, p, vcfg, styles)
+                except Exception as e:
+                    # one sentence the voice can't say (an odd character, a broken sample) shouldn't
+                    # silence a whole corner: try it plainer, else leave that sentence out
+                    log.warning("couldn't say %r (%s)", p[:80], e)
+                    plain_text = re.sub(r"[^\w\s,.!?'-]", " ", p) if not (clip or rec) else ""
+                    try:
+                        samples, sr = self._speak(k, plain_text, vcfg, styles) if plain_text.strip() else (
+                            np.zeros(1, dtype=np.float32), sr)
+                    except Exception:
+                        samples = np.zeros(1, dtype=np.float32)
                 chunks.append(samples)
                 chunks.append(np.zeros(int(sr * PARAGRAPH_PAUSE), dtype=np.float32))
                 pos += len(samples) + int(sr * PARAGRAPH_PAUSE)

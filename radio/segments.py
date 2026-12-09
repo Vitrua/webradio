@@ -1,6 +1,7 @@
 """Writes the script of a spoken segment. Each block returns paragraphs of plain text."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 import re
@@ -77,6 +78,9 @@ class SegmentWriter:
         ctx = self._ctx(opening["start"] if opening else when)
         self.quiz = None
         quiz = None
+        self._lyrics = {}
+        if any(i["type"] in ("coming_up", "back_announce") for i in rule["_items"]):
+            await self._fetch_lyrics([prev_song, next_song] + list(upcoming or [])[:4])
         if self.features:
             self.features.quiz = None
         paragraphs: list[str] = []
@@ -137,7 +141,11 @@ class SegmentWriter:
                     if prev_song:
                         line = P.pick("back_announce", title=self._title(prev_song),
                                       artist=self._artist(prev_song), **ctx)
-                        q = self._quip(P, "music", **ctx) if random.random() < 0.5 else ""
+                        lyric = self._lyrics.get(prev_song.get("id"))
+                        if lyric and random.random() < 0.3:  # a line of what just played
+                            line += " " + P.pick("back_lyric", line=lyric, title=self._title(prev_song),
+                                                 artist=self._artist(prev_song), **ctx)
+                        q = self._quip(P, "music", **ctx) if random.random() < 0.5 and not lyric else ""
                         if q:
                             line += " " + q
                         if next_song and not has_coming_up and random.random() < item.get("up_next_chance", 0.5):
@@ -308,7 +316,7 @@ class SegmentWriter:
 
     @staticmethod
     def _clean(p: str) -> str:
-        if speech.parse_clip(p) or speech.parse_audio(p) or p in ("[[break]]", "[[results]]"):
+        if speech.parse_clip(p) or speech.parse_audio(p) or p in ("[[break]]", "[[results]]") or p.startswith("[[jingle:"):
             return p  # a song sample, a recording, or where the planner splits a corner
         voice, text = speech.split_voice(p)
         if voice is None:
@@ -398,6 +406,26 @@ class SegmentWriter:
         y = int(s.get("year") or 0)
         return y if 1900 < y <= datetime.now().year + 1 else 0
 
+    async def _fetch_lyrics(self, songs: list) -> None:
+        """A short line of each song's lyrics (from Navidrome), for 'the one that goes...'."""
+        nav = getattr(self.features, "nav", None) if self.features else None
+        if not nav:
+            return
+        songs = [x for x in songs if x and x.get("id") and x["id"] not in self._lyrics]
+
+        async def one(song):
+            try:
+                ly = await asyncio.wait_for(nav.lyrics(song), 5)
+            except Exception:
+                return
+            lines = [re.sub(r"\s+", " ", x["text"]).strip() for x in (ly or {}).get("lines", [])]
+            good = [x for x in lines if 15 <= len(x) <= 60 and not re.search(r"[\[\]{}<>()]|:$|^\W", x)]
+            if good:
+                pick = random.choice(good[len(good) // 5: max(len(good) // 5 + 1, 4 * len(good) // 5)] or good)
+                pick = pick.rstrip(",;.!?")
+                self._lyrics[song["id"]] = self.pron.title(song, pick) if self.pron else pick
+        await asyncio.gather(*(one(x) for x in songs))
+
     def _song_detail(self, P: Phrases, s: dict) -> str | None:
         """'Gurenge by LiSA, from the album Lit' or 'Idol, a 2023 hit by YOASOBI', sometimes."""
         title, artist = self._title(s), self._artist(s)
@@ -411,6 +439,9 @@ class SegmentWriter:
             return P.pick("song_ref_album", title=title, artist=artist, album=album)
         if year and 0.27 <= r < 0.47:
             return P.pick("song_ref_year", title=title, artist=artist, year=speech.year(year))
+        line = getattr(self, "_lyrics", {}).get(s.get("id"))
+        if line and 0.47 <= r < 0.65:  # a piece of its lyrics
+            return P.pick("song_ref_lyric", title=title, artist=artist, line=line)
         return None
 
     def _songs_in_common(self, P: Phrases, songs: list[dict]) -> str:

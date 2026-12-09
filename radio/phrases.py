@@ -5060,6 +5060,38 @@ DEFAULT_PHRASES: dict[str, list[str]] = {
         "{station}. The time is exactly {time}.",
         "A brand new hour: it's {time} on {station}.",
     ],
+    "song_think": [
+        "I'll give you a few seconds to think. Type your answer on Discord!",
+        "Thinking time! The clock is ticking.",
+        "You've got a few seconds. Go!",
+        "Tick, tock: here's some time to think it over.",
+        "Take a moment. Hum it, whistle it, say it out loud.",
+        "Let me give you a little time. Discord players, start typing!",
+        "A few seconds of silence for your brain. Well, almost silence.",
+        "Now, think. I'll wait.",
+        "Ten seconds on the clock. Starting... now.",
+        "The clock starts now. Name that tune!",
+    ],
+    # ---- a piece of a song's lyrics, now and then ----
+    "song_ref_lyric": [
+        "{title} by {artist}, the one that goes: {line}",
+        "{artist}'s {title}. You know it: {line}",
+        "{title} from {artist}, and yes, that's the one with {line}",
+        "{title}, by {artist}. Get ready to sing: {line}",
+        "{artist} with {title}, the song that says: {line}",
+        "{title} by {artist}. Hint: {line}",
+    ],
+    "back_lyric": [
+        "And that line, {line}, will be stuck in your head all day. You're welcome.",
+        "{line}. Couldn't have said it better myself.",
+        "{line}. Words to live by, really.",
+        "If you were singing {line} along with it: I heard you. Well done.",
+        "{line}. Honestly, same.",
+        "That bit where it goes {line}? Gets me every time.",
+        "{line}. That's the one you'll be humming later.",
+        "Fun game: say {line} to someone today, and see if they finish it.",
+        "{line}. Some lyrics just hit different.",
+    ],
     # ---- riddle corner: the riddle, then the answer about an hour later ----
     "riddle_title": [
         "Riddle time!",

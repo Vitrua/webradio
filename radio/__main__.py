@@ -76,6 +76,7 @@ async def run() -> None:
         wanted.add((cfg.data.get("discord") or {}).get("sting", "auto:discord"))
         cd = cfg.data.get("countdown") or {}
         wanted |= {cd.get("sting", "auto:countdown"), cd.get("alarm_sting", "auto:alarm")}
+        wanted |= {(cfg.data.get("riddle") or {}).get("sting", "auto:riddle"), "auto:think"}
         for j in sorted(w for w in wanted if w and str(w).startswith("auto:")):
             try:
                 await asyncio.to_thread(planner.jingles.resolve, j)
@@ -455,7 +456,12 @@ async def _check_more(cfg, nav, sources, data_dir, kinds) -> None:
         j = Jingles(cfg, TTS(), os.path.join(data_dir, "jingles"))
         t0 = _t.time()
         ready = [n for n in NAMES if await asyncio.to_thread(j.resolve, f"auto:{n}")]
-        print(f"jingles: OK, {len(ready)} of {len(NAMES)} ready ({_t.time() - t0:.0f}s)")
+        # every jingle the settings ask for must exist (an unknown one used to silence its segment)
+        asked = {r.get("sting") for r in cfg["segments"]} | {cfg["jingles"].get("sting")}
+        asked |= {(cfg.data.get(k) or {}).get("sting") for k in ("riddle", "discord", "countdown", "sports")}
+        bad = sorted(a for a in asked if a and str(a).startswith("auto:") and a[5:] not in NAMES)
+        print(f"jingles: {'OK' if not bad else 'ERROR unknown ' + ', '.join(bad) + ';'} {len(ready)} of {len(NAMES)} "
+              f"ready ({_t.time() - t0:.0f}s)")
     except Exception as e:
         print(f"jingles: ERROR {e}")
 

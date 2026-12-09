@@ -37,7 +37,7 @@ def day_schedule(cfg, day) -> dict:
         if wd not in rule["_days"] or rule.get("in_schedule") is False:
             continue
         for minute in rule["_at"]:
-            events.append({"minute": minute, "kind": "segment", "name": rule["name"],
+            events.append({"minute": minute, "kind": "segment", "name": rule.get("title") or rule["name"],
                            "on_time": (rule.get("timing") or cfg["transitions"]["segment_timing"]) == "duck",
                            "sometimes": float(rule.get("chance", 1.0)) < 1.0})
     events.sort(key=lambda e: e["minute"])

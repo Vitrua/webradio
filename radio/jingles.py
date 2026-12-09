@@ -36,7 +36,7 @@ import soundfile as sf
 log = logging.getLogger("radio.jingles")
 SR = 44100
 NAMES = ("news", "upnext", "sports", "station_id", "pokemon", "anime", "popculture", "holo", "kugo",
-         "alarm", "countdown", "horror", "songcorner", "discord")
+         "alarm", "countdown", "horror", "songcorner", "discord", "riddle", "timesignal", "think")
 VERSIONS = {"news": 2, "upnext": 3}  # bump when a design changes, so the new one is composed
 
 
@@ -672,6 +672,22 @@ def _timesignal():
     return m.buf, 0
 
 
+def _think():
+    """~12 s of thinking time: a clock ticking over a soft, slowly rising pad (Name That Tune, after
+    the sample, so there's time to guess), and a bell when time is up."""
+    dur = 12.0
+    m = Mix(dur + 1.6)
+    for i in range(int(dur / 0.5)):
+        t = i * 0.5
+        m.add(tick(1900 if i % 2 == 0 else 1500, 0.09, seed=9 + i % 2), t, 0.5 + 0.25 * t / dur, pan=-0.25 if i % 2 else 0.25)
+    chords = [[57, 60, 64], [58, 62, 65], [60, 64, 67], [62, 65, 69]]  # creeping up, one step every 3 s
+    for k, ch in enumerate(chords):
+        m.add(pad(ch, 3.2, attack=0.6, decay=1.2), k * 3.0, 0.16 + 0.05 * k)
+    m.add(glock(hz(84), 1.5), dur, 0.7)
+    m.add(glock(hz(91), 1.4), dur + 0.06, 0.4)
+    return m.buf, 0
+
+
 def _riddle():
     """~2.8 s: a curious question in music: a tiptoeing music-box figure that climbs and stops on an
     unresolved note, with a glockenspiel 'hmm?' on top."""
@@ -692,7 +708,7 @@ def _riddle():
 COMPOSE = {"news": _news, "upnext": _upnext, "sports": _sports, "station_id": _station_id,
            "pokemon": _pokemon, "anime": _anime, "popculture": _popculture, "holo": _holo, "kugo": _kugo,
            "alarm": _alarm, "countdown": _countdown, "horror": _horror,
-           "songcorner": _songcorner, "discord": _discord, "riddle": _riddle, "timesignal": _timesignal}
+           "songcorner": _songcorner, "discord": _discord, "riddle": _riddle, "timesignal": _timesignal, "think": _think}
 
 
 def _master(buf: np.ndarray, out: str, target: float = -16.0) -> None:
@@ -712,3 +728,6 @@ def _master(buf: np.ndarray, out: str, target: float = -16.0) -> None:
               f"measured_TP={m['input_tp']}:measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}")
         subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i", raw,
                         "-af", f"{chain},{ln},aresample={SR}", "-ac", "2", "-c:a", "pcm_s16le", out], check=True)
+
+
+assert set(NAMES) == set(COMPOSE), "every composed jingle must be listed in NAMES (and the other way round)"
