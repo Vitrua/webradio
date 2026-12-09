@@ -41,16 +41,20 @@ SOURCE_WORDS = {"ORIGINAL": "an original story", "MANGA": "a manga", "LIGHT_NOVE
                 "GAME": "a game", "WEB_MANGA": "a web manga"}
 
 # Pop culture categories, one per day in this order. Wikidata classes; min = how famous (Wikipedia languages).
-POP_CATEGORIES = [
-    ("game", "a video game", "?item wdt:P31 wd:Q7889 .", 40),
+POP_CATEGORIES = [  # one per airing, in this order: screen, games, books, comics, characters, ... (music only once)
     ("film", "a film", "?item wdt:P31 wd:Q11424 .", 60),
-    ("cartoon", "a cartoon", "?item wdt:P31 wd:Q117467246 .", 20),
+    ("game", "a video game", "?item wdt:P31 wd:Q7889 .", 40),
+    ("tv", "a TV series", "?item wdt:P31 wd:Q5398426 .", 45),
+    ("book", "a book", "VALUES ?cls { wd:Q7725634 wd:Q8261 } ?item wdt:P31 ?cls .", 70),
     ("comic", "a comic", "VALUES ?cls { wd:Q14406742 wd:Q21191134 wd:Q3297186 wd:Q725377 wd:Q1114461 } ?item wdt:P31 ?cls .", 25),
+    ("character", "a famous character", "VALUES ?cls { wd:Q188784 wd:Q1569167 wd:Q15773347 wd:Q15711870 } "
+                                        "?item wdt:P31 ?cls .", 30),
+    ("tabletop", "a tabletop game", "VALUES ?cls { wd:Q1643932 wd:Q131436 } ?item wdt:P31 ?cls .", 15),
+    ("filmseries", "a film saga", "?item wdt:P31 wd:Q24856 .", 30),
+    ("gameseries", "a video game series", "?item wdt:P31 wd:Q7058673 .", 30),
+    ("cartoon", "a cartoon", "?item wdt:P31 wd:Q117467246 .", 20),
+    ("bookseries", "a book series", "?item wdt:P31 wd:Q277759 .", 30),
     ("band", "a band", "?item wdt:P31 wd:Q5741069 .", 22),
-    ("jpop", "a J-pop artist", "?item wdt:P136 wd:Q131578 . { ?item wdt:P27 wd:Q17 } UNION { ?item wdt:P495 wd:Q17 } "
-                                "UNION { ?item wdt:P740 ?place . ?place wdt:P17 wd:Q17 }", 12),
-    ("kpop", "a K-pop artist", "?item wdt:P136 wd:Q213665 . { ?item wdt:P27 wd:Q884 } UNION { ?item wdt:P495 wd:Q884 } "
-                               "UNION { ?item wdt:P740 ?place . ?place wdt:P17 wd:Q884 }", 15),
 ]
 
 # Wikipedia sections never used for curiosities (spoilers, lists, references).
@@ -607,15 +611,27 @@ class Features:
         return await self._cached(f"pop:{key}", 7 * 86400, fetch, disk=True)
 
     async def pop_data(self, turn: int) -> dict:
-        cat = POP_CATEGORIES[turn % len(POP_CATEGORIES)]
+        n = len(POP_CATEGORIES)
 
         async def fetch():
-            title = pick_of_turn(await self.pop_list(cat), turn // len(POP_CATEGORIES), f"pop-{cat[0]}")
+            # this airing's category; if its list can't be read, the next one
+            for k in range(n):
+                cat = POP_CATEGORIES[(turn + k) % n]
+                try:
+                    titles = await self.pop_list(cat)
+                except Exception as e:
+                    log.info("pop culture list %s: %s", cat[0], e)
+                    titles = []
+                if len(titles) >= 10:
+                    break
+            else:
+                raise RuntimeError("no pop culture list could be read")
+            title = pick_of_turn(titles, turn // n, f"pop-{cat[0]}")
             art = await self.wiki_article(title)
             lead = first_sentences(unbracket(art["lead"]), 4, 620)
             return {"category": cat[1], "title": re.sub(r"\s*\(.*\)$", "", art["title"]),
                     "summary": lead, "facts": self.curiosities(art, 7)}
-        return await self._cached(f"pop3:{turn}", 2 * 86400, fetch, disk=True)
+        return await self._cached(f"pop4:{turn}", 2 * 86400, fetch, disk=True)
 
     async def popculture(self, P, when: datetime, part: int, ctx: dict, turn: int | None = None) -> list[str]:
         """A guessing game first (three clues, vague to revealing), then the whole story."""

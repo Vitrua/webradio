@@ -71,13 +71,12 @@ def clock(hour: int, minute: int, style: str = "24h") -> str:
             return "midnight" if hour == 0 else "noon" if hour == 12 else f"{num(h)} {suffix}"
         mm = num(minute) if minute >= 10 else "oh " + num(minute)
         return f"{num(h)} {mm} {suffix}"
-    # 24h, spoken the way it is usually read: "seven thirty", "nineteen fifteen", "twelve hundred"
+    # the way a host says it on air: "seven o'clock", "seven thirty", "seven oh two" (19:02),
+    # "noon", "midnight" (never "nineteen hundred")
     if minute == 0:
-        if hour == 0:
-            return "midnight"
-        return f"{num(hour)} o'clock" if hour <= 12 else f"{num(hour)} hundred"
+        return "midnight" if hour == 0 else "noon" if hour == 12 else f"{num(hour % 12)} o'clock"
     mm = num(minute) if minute >= 10 else "oh " + num(minute)
-    return f"{num(hour) if hour else 'zero'} {mm}"
+    return f"{num(hour % 12 or 12)} {mm}"
 
 
 def spoken_time(dt: datetime, style: str = "24h") -> str:

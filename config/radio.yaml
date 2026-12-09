@@ -139,21 +139,22 @@ segments:
   # ── mornings, every day ──
   # The day at a glance (weekdays; weekends drop local/world news and lunch, and add the weekend extra at
   # 10:00 and the weekend news at 13:00). Segments are at least 15 minutes apart, 30 after a horror story.
-  # Each riddle's answer comes at the first break an hour after it (about 11:15, 16:25, 19:50).
-  # Guessing corners (Pokémon, otaku, pop box, holomem, tune, riddle) are spread evenly, 20 to 50 minutes apart.
+  # Each riddle's answer comes at the first break an hour after it (about 11:15, 16:25, 19:45).
+  # Guessing corners (Pokémon, otaku, pop box, holomem, tune, riddle) are spread evenly, 20 to 50 minutes apart
+  # (6 Pop Mystery Box, 4 Pokémon, 4 Otaku Mystery, 3 holomem, 3 riddles, a tune every 2 hours).
   # The Pokémon, anime, pop culture and holo corners stay in the daytime; the night has the horror story,
   # the song corner, the night weather and Kugo.
-  #   00  Kugo 00:05 · tune 00:20 · Kugo 00:45                          12  world news 12:00 · tune 12:30 · lunch 12:45
-  #   01  horror 01:00 · night weather 01:30                            13  otaku 13:20 · country overview 13:40 · Kugo 13:55
-  #   02  Kugo 02:00 · tune 02:20 · horror 02:40                        14  tune 14:10 · pop box 14:45
+  #   00  Kugo 00:05 · tune 00:20 · Kugo 00:45                          12  world news 12:00 · pop box 12:25 · lunch 12:35 · tune 12:50
+  #   01  horror 01:00 · night weather 01:30                            13  otaku 13:35 · Kugo 13:50
+  #   02  Kugo 02:00 · tune 02:20 · horror 02:40                        14  country overview 14:05 · tune 14:25 · pop box 14:55
   #   03  Kugo 03:10 · night weather 03:30                              15  riddle 15:20 · local news 15:30 · Italian sport 15:45
-  #   04  Kugo 04:00 · tune 04:20                                       16  tune 16:00 · Kugo 16:15 · Pokémon 16:35
-  #   05  news 05:00 · news 05:45                                       17  holomem 17:05 · country overview 17:20 · otaku 17:35 · Kugo 17:45
-  #   06  news 06:30 · your day 06:30 · tune 06:50                      18  world news 18:00 · tune 18:15 · riddle 18:45
-  #   07  Kugo 07:00 · news 07:15 · Pokémon 07:40                       19  pop box 19:10 · holomem 19:35 · Kugo 19:50
-  #   08  news 08:00 · your day 08:00 · tune 08:30 · news 08:45         20  Pokémon 20:05 · tune 20:40 · country overview 20:55
-  #   09  Kugo 09:00 · holomem 09:10 · news 09:30 · otaku 09:45         21  Italian sport 21:10 · otaku 21:30 · horror 21:50
-  #   10  riddle 10:10 · tune 10:30 · pop box 10:50                     22  evening outlook 22:05 · tune 22:20 · pop box 22:50
+  #   04  Kugo 04:00 · tune 04:20                                       16  tune 16:05 · Kugo 16:20 · Pokémon 16:35
+  #   05  news 05:00 · news 05:45                                       17  holomem 17:05 · country overview 17:20 · Kugo 17:35 · otaku 17:45
+  #   06  news 06:30 · your day 06:30 · tune 06:50                      18  world news 18:00 · tune 18:15 · riddle 18:40
+  #   07  Kugo 07:00 · news 07:15 · Pokémon 07:40                       19  pop box 19:10 · Pokémon 19:55
+  #   08  news 08:00 · your day 08:00 · tune 08:30 · news 08:45         20  Kugo 20:10 · tune 20:25 · country overview 20:45
+  #   09  Kugo 09:00 · holomem 09:10 · news 09:30 · otaku 09:45         21  pop box 21:00 · Italian sport 21:15 · otaku 21:35 · horror 21:50
+  #   10  riddle 10:10 · tune 10:30 · pop box 10:50                     22  evening outlook 22:05 · tune 22:15 · pop box 22:50
   #   11  local news 11:00 · Kugo 11:15 · Pokémon 11:25 · holomem 11:50 23  Kugo 23:05 · horror 23:20 · night weather 23:50
   - name: Time signal               # every hour, after the song that's playing: "It's 14:02, you're listening to..."
     title: "Time check"
@@ -200,20 +201,20 @@ segments:
   - name: Lunch weather and sport
     announce_as: "the weather and sports update"
     days: weekday
-    at: ["12:45"]
+    at: ["12:35"]
     items: [weather, matches, { news: italian_sport, count: 3 }, sunset]
 
   # ── every day ──
   - name: Country overview          # "sometimes": each time has a 50% chance to air
     days: all
-    at: ["13:40", "17:20", "20:55"]
+    at: ["14:05", "17:20", "20:45"]
     chance: 0.5
     items: [{ news: italy, count: 3 }, { news: switzerland, count: 3 }, { news: vietnam, count: 3 }, sunset]
 
   - name: Italian sport
     announce_as: "the Italian sports news"
     days: all
-    at: ["15:45", "21:10"]
+    at: ["15:45", "21:15"]
     voice: "am_michael"
     items: [{ news: italian_sport, count: 4 }, matches, sunset]
 
@@ -222,7 +223,7 @@ segments:
     title: "Who's That Pokémon?"
     announce_as: "Who's That Pokémon"
     days: all
-    at: ["07:40", "11:25", "16:35", "20:05"]
+    at: ["07:40", "11:25", "16:35", "19:55"]
     timing: after_song
     voice: "am_puck"
     sting: "auto:pokemon"
@@ -232,7 +233,7 @@ segments:
     title: "Otaku Mystery"
     announce_as: "Otaku Mystery"
     days: all
-    at: ["09:45", "13:20", "17:35", "21:30"]
+    at: ["09:45", "13:35", "17:45", "21:35"]
     timing: after_song
     voice: "af_bella"
     sting: "auto:anime"
@@ -242,7 +243,7 @@ segments:
     title: "Pop Mystery Box"
     announce_as: "the Pop Mystery Box"
     days: all
-    at: ["10:50", "14:45", "19:10", "22:50"]
+    at: ["10:50", "12:25", "14:55", "19:10", "21:00", "22:50"]
     timing: after_song
     voice: "am_michael"
     sting: "auto:popculture"
@@ -252,7 +253,7 @@ segments:
     title: "Guess the Holomem"
     announce_as: "Guess the Holomem"
     days: all
-    at: ["09:10", "11:50", "17:05", "19:35"]
+    at: ["09:10", "11:50", "17:05"]
     timing: after_song
     voice: "af_sky"
     sting: "auto:holo"
@@ -288,7 +289,7 @@ segments:
     title: "Name That Tune"
     announce_as: "Name That Tune"
     days: all
-    at: ["00:20", "02:20", "04:20", "06:50", "08:30", "10:30", "12:30", "14:10", "16:00", "18:15", "20:40", "22:20"]
+    at: ["00:20", "02:20", "04:20", "06:50", "08:30", "10:30", "12:50", "14:25", "16:05", "18:15", "20:25", "22:15"]
     timing: after_song
     talk_over: 6                    # the song fades in under "and now, let's listen to it"
     sting: "auto:songcorner"
@@ -298,7 +299,7 @@ segments:
     title: "Riddle Me This"
     announce_as: "Riddle Me This"
     days: all
-    at: ["10:10", "15:20", "18:45"]
+    at: ["10:10", "15:20", "18:40"]
     timing: after_song
     voice: "af_heart"
     sting: "auto:riddle"
@@ -320,7 +321,7 @@ segments:
     announce_as: "the Kugo update"
     timing: after_song              # never cuts a song: waits for it to end
     days: all
-    at: ["00:05", "00:45", "02:00", "03:10", "04:00", "07:00", "09:00", "11:15", "13:55", "16:15", "17:45", "19:50", "23:05"]
+    at: ["00:05", "00:45", "02:00", "03:10", "04:00", "07:00", "09:00", "11:15", "13:50", "16:20", "17:35", "20:10", "23:05"]
     voice: "bf_lily"
     sting: "auto:kugo"
     items: [kugo]
